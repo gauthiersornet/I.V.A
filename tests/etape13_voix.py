@@ -1088,6 +1088,80 @@ cas("… et rien n'est parti au modèle", not _vus)
 
 # ============================================================================
 print()
+print("— LE DÉTECTEUR DE FIN DE TOUR INTERROGE LA BONNE POSITION —")
+# ============================================================================
+# Le modèle répond à « le prochain jeton est-il `<|im_end|>` ? ». Il faut donc
+# l'interroger À LA PLACE de cette balise. Le gabarit de conversation la pose
+# en dernier ; interroger la dernière position revenait à demander « qu'est-ce
+# qui suit la fin du message ? » — question à laquelle il répond très
+# logiquement « le message suivant », et la probabilité cherchée tombait à zéro
+# quoi qu'on dise.
+#
+# LE DÉFAUT IMITAIT LE BON FONCTIONNEMENT, et c'est ce qui le rendait cher :
+# zéro se lit « inachevé », donc le détecteur prolongeait TOUT en ayant l'air
+# prudent. Rien ne distinguait « il attend parce qu'il a compris » de « il
+# attend parce qu'il ne comprend rien ».
+_DOSSIER_EOU = RACINE / "models" / "run-detector"
+if not _DOSSIER_EOU.is_dir():
+    print("  — modèle absent, section sans objet —")
+else:
+    from core.voix.moteurs import fin_de_tour as _fdt
+
+    class _CfgEou:
+        def __init__(self, langue):
+            self.langue = langue
+
+        def lire(self, cle, defaut=None):
+            if cle == "core.turn_detector_path":
+                return str(_DOSSIER_EOU)
+            if cle == "core.language":
+                return self.langue
+            return defaut
+
+    _det = _fdt.Semantique(_CfgEou("en"), journal=MUET)
+    # `getattr` : sans le correctif l'attribut n'existe pas, et le banc doit
+    # ROUGIR sur le comportement — pas mourir sur une AttributeError. Un
+    # critère qui disparaît au lieu de rougir ne prouve rien.
+    _muet_en = getattr(_det, "muet", False)
+    cas("le gabarit interrogé ne se termine PAS par la balise de fin — sinon "
+        "on demande ce qui suit la fin du message, et non si le message finit",
+        not _muet_en)
+    if not _muet_en:
+        # ANGLAIS : le modèle installé est dans son domaine, il DOIT trancher.
+        _finies = [_det.probabilite(t) for t in
+                   ("i would like two tickets please",
+                    "what is the weather in paris")]
+        _milieux = [_det.probabilite(t) for t in
+                    ("i would like to", "and then i need to")]
+        cas("une demande complète est reconnue FINIE (p > 0,5) — avec la "
+            "mauvaise position, elle rendait moins de 0,1",
+            all(p > 0.5 for p in _finies),
+            detail=f"{[round(p, 3) for p in _finies]}")
+        cas("… et une phrase en suspens reste INACHEVÉE (p < 0,3)",
+            all(p < 0.3 for p in _milieux),
+            detail=f"{[round(p, 3) for p in _milieux]}")
+        cas("… les deux familles sont SÉPARÉES : c'est ce qu'un seuil exige, "
+            "et ce qu'un détecteur constant ne donne jamais",
+            min(_finies) > max(_milieux),
+            detail=f"finies≥{min(_finies):.3f} vs milieux≤{max(_milieux):.3f}")
+
+    # LE VARIANT ANGLAIS SUR DU FRANÇAIS SE TAIT, ET LE DIT. Il rend zéro
+    # partout — donc « jamais fini » — sans qu'aucune trace ne l'explique.
+    _fr = _fdt.Semantique(_CfgEou("fr"), journal=MUET)
+    _multi = (_DOSSIER_EOU / "languages.json").is_file()
+    if not _multi:
+        cas("le variant ANGLAIS employé sur une autre langue se neutralise",
+            getattr(_fr, "muet", False))
+        cas("… en DISANT pourquoi, et en nommant le remède",
+            "multilingue" in getattr(_fr, "motif", "")
+            and "languages.json" in getattr(_fr, "motif", ""),
+            detail=getattr(_fr, "motif", "(aucun motif)")[:80])
+        egal("… et il retombe sur le silence (1.0 = fini), jamais sur une "
+             "attente qui ne finit pas", _fr.probabilite("je voudrais"), 1.0)
+
+
+# ============================================================================
+print()
 if _echecs:
     print(f"✗ {len(_echecs)} critère(s) en échec :")
     for t in _echecs:
