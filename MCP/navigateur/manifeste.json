@@ -1,0 +1,33 @@
+{
+  "id": "navigateur",
+  "nom": "Navigateur",
+  "version": "1.0.0",
+  "type": "mcp",
+  "description": "Un navigateur que le modèle pilote — ouvrir une adresse, lire la page, la voir, cliquer, remplir. C'est SON navigateur, avec son propre profil : il ne touche jamais celui du cerveau.",
+  "corps_minimum": "2.0",
+  "dependances": ["playwright"],
+  "droits": [
+    {"cle": "naviguer", "libelle": "Ouvrir une adresse", "genre": "aucun", "risque": "reseau",
+     "aide": "Le modèle demande une page sur Internet. L'adresse t'est montrée AVANT : c'est elle qui dit à qui l'on parle. Les adresses locales (file://) sont toujours refusées — elles feraient du navigateur un lecteur de ton disque, hors de tout droit."},
+    {"cle": "lire_page", "libelle": "Lire la page affichée", "genre": "texte", "risque": "lecture",
+     "aide": "Le texte lisible de la page remonte au modèle — après le sas, comme toute donnée."},
+    {"cle": "voir_page", "libelle": "Voir la page", "genre": "image", "risque": "lecture",
+     "aide": "Une capture de la page. Utile là où le texte seul ne dit rien : un graphique, une mise en page, un plan."},
+    {"cle": "agir_page", "libelle": "Cliquer et remplir", "genre": "aucun", "risque": "ecriture",
+     "aide": "Le modèle agit SUR LE SITE : un clic peut valider, publier, commander. Ce qu'il s'apprête à faire t'est montré avant."}
+  ],
+  "config": [
+    {"cle": "visible", "type": "booleen", "libelle": "Montrer la fenêtre du navigateur",
+     "defaut": true, "regime": "redemarrage",
+     "aide": "Coché par défaut, et à dessein : un agent qui pilote un navigateur INVISIBLE sur ton poste agit sans que rien ne se voie. Décoche-le en connaissance de cause."},
+    {"cle": "profil", "type": "dossier", "libelle": "Dossier de profil du navigateur",
+     "defaut": "profils_navigateur/agent", "regime": "redemarrage",
+     "aide": "SÉPARÉ de celui du cerveau, et il doit le rester : partager le profil ferait dérouter la conversation Copilot dès la première adresse ouverte."},
+    {"cle": "borne_texte", "type": "entier", "libelle": "Longueur maximale du texte lu",
+     "defaut": 20000, "regime": "vif",
+     "aide": "Une page entière peut faire des centaines de milliers de signes — de quoi noyer le modèle et le tour."},
+    {"cle": "delai_s", "type": "decimal", "libelle": "Délai d'un geste (s)",
+     "defaut": 30.0, "regime": "vif", "avance": true,
+     "aide": "Au-delà, le geste rend « ça n'a pas abouti » plutôt que de pendre le tour."}
+  ]
+}

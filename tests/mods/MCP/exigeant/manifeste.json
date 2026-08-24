@@ -1,0 +1,11 @@
+{
+  "id": "exigeant",
+  "nom": "Celui dont la dépendance manque",
+  "version": "1.0.0",
+  "type": "mcp",
+  "description": "Vérifiée, DITE, jamais installée en silence — § 15.",
+  "dependances": ["un_paquet_qui_nexiste_pas", "json"],
+  "droits": [
+    {"cle": "rien", "libelle": "Rien", "genre": "aucun", "risque": "lecture"}
+  ]
+}

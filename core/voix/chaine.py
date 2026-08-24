@@ -1,0 +1,1902 @@
+#!/usr/bin/env python3
+# ============================================================================
+# I.V.A. — Intelligence Vocale Agentique
+# Copyright (c) 2026 Gauthier Sornet
+#
+# Distribué sous Business Source License 1.1 — voir le fichier LICENSE.
+# Usage libre pour un établissement de santé, pour son propre fonctionnement.
+# Toute prestation, intégration ou revente par un tiers requiert une licence
+# commerciale : gauthier.sornet@gmail.com
+# Bascule automatique sous AGPL-3.0 le 2030-08-24.
+# ============================================================================
+"""LA CHAÎNE VOCALE ASSEMBLÉE — § 4.2.
+
+Toutes les pièces existent et se prouvent une par une ; celle-ci les fait
+jouer ensemble. Elle est à part de la fenêtre pour la même raison que
+l'`Ecouteur` est à part du `Micro` : ce qui décide doit s'éprouver sans écran,
+sans carte son et sans modèle.
+
+Ce qu'elle assemble, et dans quel ordre les choses se passent :
+
+    micro ─► écouteur ─► segment ─► QUI parle ─► son RÔLE ─► la phrase part
+      │                                │
+      └─► barge-in ◄── écho ◄──────────┘
+              │
+              └─► pause réflexe / coupure du lecteur
+
+**Trois gardes qui ne se déduisent pas du schéma.**
+
+1. **Le rôle du locuteur décide si la phrase part** (§ 4.5, règle 1). Locuteur
+   inconnu ⇒ rien ne part. C'est la garde qui compte le plus de toute cette
+   couche : sans elle, n'importe qui passant près du poste commande l'agent.
+   Sans carnet ni modèle d'empreinte, on présume UN SEUL utilisateur — c'est
+   le comportement d'avant et il est correct sur un poste personnel.
+2. **Le barge-in n'écoute pas trame par trame.** Une empreinte demande une
+   demi-seconde ; on décide donc par FENÊTRE, et la réponse vaut pour les
+   trames qui suivent. Recalculer à chaque trame coûterait un embedding
+   soixante fois par seconde pour un verdict qui ne peut pas changer si vite.
+3. **Ce qui remonte du micro ne remonte pas par le fil audio.** Le rappel de
+   capture tourne en temps réel : on y décide, on n'y transcrit pas, et l'on
+   ne parle surtout pas à l'interface. Le segment part dans une file, et un
+   fil de travail le ramasse.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import queue
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Callable, Optional
+
+from core.voix import bargein as bg
+from core.voix import diarisation as di
+from core.voix import filtre_parole as fp
+from core.voix import micro as mi
+from core.voix import moteurs as mt
+from core.voix import rassemblement as ra
+from core.voix import roles as rl
+from core.voix.parole import Interruption, Pipeline
+
+logger = logging.getLogger("core.voix.chaine")
+
+# CE QU'ON DIT EN OUVRANT LA SESSION, et pourquoi c'est là plutôt que dans la
+# fenêtre : c'est une propriété de la CHAÎNE VOCALE — quiconque la démarre doit
+# la prononcer, y compris un banc ou un lancement sans écran.
+#
+# Elle nomme la synthèse. Quelqu'un qui entre dans le bureau, entend une phrase
+# et répond a le droit de savoir qu'il parle à un programme et que le micro est
+# ouvert. C'est aussi ce que demande un poste de soin : la voix qui accueille
+# ne doit jamais pouvoir se prendre pour une personne.
+PHRASE_ACCUEIL = (
+    "Bonjour. La voix que vous entendez est une voix de synthèse : je suis un "
+    "assistant, pas une personne. Le micro est ouvert, je vous écoute.")
+
+
+def emp_minimum() -> float:
+    """La demi-seconde qu'exige une empreinte. Importée tard : ce module se
+    charge sans torch, et le banc des contrats en dépend."""
+    from core.voix.moteurs.empreinte import MINIMUM_S
+    return MINIMUM_S
+
+
+def _mots(texte: str) -> set:
+    """Les mots d'une phrase, dépouillés de quoi les comparer.
+
+    Whisper et la synthèse n'écrivent pas pareil — « Ravi d'être » revient en
+    « Ravid être », « Gauthier » en « Gautier ». On compare donc des mots nus,
+    sans accents ni ponctuation, et l'on ignore les plus courts : « de », « à »
+    et « le » se retrouvent dans toutes les phrases et feraient ressembler
+    n'importe quoi à n'importe quoi.
+    """
+    import unicodedata
+    plat = unicodedata.normalize("NFD", texte.lower())
+    plat = "".join(c if c.isalnum() or c.isspace() else " "
+                   for c in plat if not unicodedata.combining(c))
+    return {m for m in plat.split() if len(m) > 3}
+
+
+def _coche(cfg, cle: str, defaut: bool) -> bool:
+    """Une case du corps. Illisible ⇒ le défaut, jamais une exception ici."""
+    v = cfg.lire(f"core.{cle}", defaut)
+    if isinstance(v, str):
+        return v.strip().lower() in ("1", "true", "vrai", "oui", "on")
+    return bool(v)
+
+
+def _entier(cfg, cle: str, defaut: int) -> int:
+    """Un nombre du corps. Vide ou illisible ⇒ le défaut, jamais une exception."""
+    try:
+        return int(float(cfg.lire(f"core.{cle}", defaut)))
+    except (TypeError, ValueError):
+        return defaut
+
+
+def _decimal(cfg, cle: str, defaut: float) -> float:
+    """Idem, en virgule. Le défaut plutôt qu'une exception au fil de la parole."""
+    try:
+        return float(cfg.lire(f"core.{cle}", defaut))
+    except (TypeError, ValueError):
+        return defaut
+
+
+@dataclass
+class Phrase:
+    """Ce que la chaîne remonte : une phrase, et de qui."""
+    texte: str = ""
+    locuteur: Optional[str] = None
+    role: str = rl.DEFAUT
+    provisoire: bool = False
+    ms_parole: int = 0
+    audio: object = None
+
+    @property
+    def peut_embarquer(self) -> bool:
+        return rl.peut_embarquer(self.role)
+
+
+class Chaine:
+    """Le montage. Les moteurs et le carnet lui sont DONNÉS.
+
+    Rien n'est construit ici : c'est le corps qui charge les moteurs et ouvre
+    le carnet du micro courant, et c'est ce qui permet au banc de tout doubler.
+    """
+
+    def __init__(self, cfg, *, ecoute=None, transcription=None, synthese=None,
+                 empreinte=None, fin_de_tour=None, chevauchement=None,
+                 roles: Optional[rl.Roles] = None,
+                 voix: Optional[dict] = None,
+                 generosites: Optional[dict] = None,
+                 assistant=None,
+                 sur_phrase: Optional[Callable[[Phrase], None]] = None,
+                 sur_rejet: Optional[Callable[[str], None]] = None,
+                 sur_segment: Optional[Callable] = None,
+                 interruption: Optional[Interruption] = None,
+                 lecteur=None,
+                 horloge: Callable[[], float] = time.monotonic,
+                 journal: Optional[logging.Logger] = None):
+        self.cfg = cfg
+        self.journal = journal or logger
+        self._horloge = horloge
+        self.moteurs = {mt.ECOUTE: ecoute, mt.TRANSCRIPTION: transcription,
+                        mt.SYNTHESE: synthese, mt.EMPREINTE: empreinte,
+                        mt.FIN_DE_TOUR: fin_de_tour,
+                        mt.CHEVAUCHEMENT: chevauchement}
+        self.roles = roles if roles is not None else rl.Roles()
+        self._sur_phrase = sur_phrase or (lambda _p: None)
+        self._sur_rejet = sur_rejet or (lambda _m: None)
+        # TOUT segment fermé, avant le moindre filtrage. Sans ce fil, une
+        # phrase transcrite en chaîne vide disparaissait sans un mot : on
+        # parlait, rien ne remontait, et rien ne disait si c'était l'écoute,
+        # la transcription ou le rôle qui avait écarté.
+        self._sur_segment = sur_segment or (lambda _s: None)
+        self.interruption = interruption if interruption is not None \
+            else Interruption(self.journal)
+
+        # LA VOIX DE L'ASSISTANT VIENT DU CARNET quand il en garde une.
+        # C'est ce que faisait l'archive, et c'est meilleur que de la
+        # RÉAPPRENDRE à chaque démarrage : une empreinte prise sur la sortie
+        # PROPRE de la synthèse ne ressemble pas à ce que le micro entend
+        # après le haut-parleur et la pièce. L'assistant ne se reconnaissait
+        # donc pas lui-même, et se coupait la parole tout seul.
+        self.echo = bg.Echo(cfg, empreinteur=empreinte, reference=assistant,
+                            journal=self.journal)
+        self.bargein = bg.BargeIn(cfg, echo=self.echo, horloge=horloge,
+                                  journal=self.journal)
+        self.suivi = di.Suivi(cfg, empreinteur=empreinte, voix=voix or {},
+                              generosites=generosites or {},
+                              assistant=assistant,
+                              # LA MÊME MÉMOIRE que le barge-in, et non la même
+                              # valeur de départ. C'est toute la différence, et
+                              # elle s'est payée : la voix de synthèse s'apprend
+                              # EN SÉANCE quand le carnet n'en a pas encore pour
+                              # ce timbre, et elle n'était posée QUE dans
+                              # l'écho. Le suivi gardait son `None` de démarrage
+                              # pour toute la session, l'assistant ne concourait
+                              # donc plus, et sa propre voix repartait au modèle
+                              # sous le nom de l'utilisateur.
+                              source_assistant=lambda: self.echo.reference,
+                              horloge=horloge, journal=self.journal)
+        self.lecteur = lecteur
+        self.ecouteur = mi.Ecouteur(
+            cfg, ecoute or _EcouteSourde(),
+            transcrire=self._transcrire, fin_de_tour=self._fin_de_tour,
+            horloge=horloge, journal=self.journal)
+        self.micro: Optional[mi.Micro] = None
+
+        self._segments: queue.Queue = queue.Queue()
+        self._fil: Optional[threading.Thread] = None
+        self._arret = threading.Event()
+        # ON NE LIVRE PAS UN TOUR DE PAROLE DÈS QU'IL SE FERME. La capture
+        # ferme sur un silence, et un silence d'hésitation ressemble trait pour
+        # trait à un silence de fin. Le rassembleur laisse au locuteur le temps
+        # de reprendre : s'il reprend, les deux morceaux ne font qu'un message.
+        self.rassembleur = ra.Rassembleur(
+            self._livrer,
+            delai_s=_entier(cfg, "rassemblement_ms", 3000) / 1000.0,
+            plafond_s=_entier(cfg, "segment_max_ms", 30000) / 1000.0,
+            horloge=horloge, journal=self.journal)
+        # Des consommateurs SUPPLÉMENTAIRES de trames — l'enrôlement. Ils
+        # s'ajoutent et se retirent en séance, alors que le barge-in est là
+        # tout le temps : les mêler ferait que fermer la fenêtre d'enrôlement
+        # débrancherait aussi la surveillance.
+        self._observateurs: list = []
+        # UNE SEULE LECTURE À LA FOIS. Voir `dire` : deux réponses lues en même
+        # temps sont inaudibles, et le micro les entend comme deux voix
+        # superposées — donc comme un barge-in.
+        self._verrou_parole = threading.Lock()
+        self._fenetre_echo: list = []
+        # Quelles trames de cette fenêtre portent de la PAROLE. La fenêtre
+        # reste entière — la segmentation a besoin d'audio contigu — mais
+        # l'empreinte ne voit que celles-ci : un souffle n'a pas de signature.
+        self._fenetre_parle: list = []
+        # `False` = « c'est l'utilisateur ». C'est le bon défaut TANT QU'ON NE
+        # PEUT PAS JUGER — sans modèle d'empreinte ni voix de synthèse apprise,
+        # tout ce qu'on entend est l'utilisateur, et c'est le comportement de
+        # l'archive. Mais dès qu'on PEUT juger, le défaut devient le DOUTE le
+        # temps de mesurer : voir `_surveiller`.
+        self._verdict_echo: Optional[bool] = False
+        # Celui qu'on entend a-t-il le droit d'interrompre l'assistant ?
+        # `None` = on ne sait pas, et le doute LAISSE PASSER : refuser toute
+        # coupure sur un poste sans carnet ferait régresser ce qui marchait.
+        self._droit_de_couper: Optional[bool] = None
+        # Combien de fenêtres D'AFFILÉE portent la preuve qu'on nous coupe. La
+        # preuve change avec la sortie — superposition au haut-parleur, voix
+        # autorisée reconnue au casque — mais la DURÉE exigée est la même, et
+        # une fenêtre isolée ne suffit jamais : la mesure se trompe parfois
+        # d'une fenêtre, et couper est irréversible.
+        self._preuves = 0
+        # LE MICRO NOUS ENTEND-IL ? `None` = on ne sait pas encore.
+        #
+        # Ce fait commande tout le régime du barge-in, et il change d'un poste
+        # à l'autre sans qu'aucun réglage ne le dise :
+        #
+        #   • HAUT-PARLEURS — la synthèse revient au micro. Quelqu'un qui parle
+        #     par-dessus produit donc une SUPERPOSITION, et c'est elle qui doit
+        #     déclencher la pause ;
+        #   • CASQUE — elle n'y revient jamais. Il n'y a jamais de
+        #     superposition, et attendre celle-ci rendrait le barge-in
+        #     impossible. La pause doit alors s'appuyer directement sur la
+        #     reconnaissance d'une voix DU CARNET ayant le droit d'interrompre.
+        #
+        # On ne le devine pas : on le CONSTATE. Entendre notre propre voix
+        # pendant que nous lisons le prouve ; ne jamais rien entendre d'une
+        # lecture entière prouve l'inverse.
+        self._couplage_constate: Optional[bool] = None
+        # Combien de lectures se sont achevées sans que le micro capte quoi que
+        # ce soit. Une seule ne prouve rien — une phrase courte dans une pièce
+        # calme peut passer inaperçue.
+        self._lectures_muettes = 0
+        # Combien de fenêtres la lecture en cours a fournies, et sur combien on
+        # s'est reconnu. C'est la PART qui distingue notre écho — présent du
+        # premier au dernier mot — de quelqu'un qui coupe, présent un instant.
+        self._fenetres_lecture = 0
+        self._fenetres_nous = 0
+        # La voix de l'assistant TELLE QUE LE MICRO L'ENTEND, apprise pendant
+        # l'annonce d'ouverture. Elle vaut mieux que celle prise sur le signal
+        # propre de la synthèse, et c'est elle qu'on écrit au carnet.
+        self.assistant_entendu: Optional[list] = None
+        self._parlait = False
+        # Le pipeline EN COURS, le temps d'une phrase. C'est par lui que la
+        # phrase se rejoue apres une fausse alerte.
+        self._pipeline = None
+        self._dernier_assistant = ""
+
+    # ==================================================================
+    # Ce que l'écouteur emprunte aux moteurs
+    # ==================================================================
+    def _transcrire(self, audio) -> str:
+        """Transcrit — sauf ce qui est ÉTABLI comme notre propre voix.
+
+        LA TRANSCRIPTION EST CE QUI COÛTE, ET ON LA PAYAIT POUR RIEN. Relevé en
+        séance, douze fois dans une conversation :
+
+            🎙 15 s de parole sans pause — on ferme d'office
+            Processing audio with duration 00:14.976
+            VAD filter removed 00:00.256 of audio
+            🔇 c'était ma propre voix — rien ne remonte
+
+        Quinze secondes de notre propre lecture, passées à Whisper en entier,
+        puis jetées par le filtre d'écho — qui se trouvait APRÈS. On payait le
+        plus cher pour apprendre ce qu'une empreinte de quelques dizaines de
+        millisecondes disait déjà.
+
+        **ON NE COUPE QUE SUR UNE CERTITUDE.** `est_nous` rend trois réponses,
+        et seule `True` écarte : au doute on transcrit, parce qu'un morceau
+        mêlé — la voix de quelqu'un qui nous coupe — rend précisément ce
+        doute-là, et que ses mots sont ce qu'on veut le plus au monde à cet
+        instant. Le prix d'une transcription inutile est du temps ; celui d'une
+        parole perdue est un tour de conversation.
+
+        Le filtre d'aval n'est pas retiré pour autant : il attrape ce qui passe
+        ici — le doute, justement — et il le fait sur le texte autant que sur
+        l'empreinte.
+        """
+        m = self.moteurs.get(mt.TRANSCRIPTION)
+        if m is None:
+            return ""
+        try:
+            if self.echo.est_nous(
+                    audio, depuis_la_fin_s=self.lecteur.depuis_la_fin_s
+                    if self.lecteur is not None else 1e9,
+                    voix_connues=self.suivi.voix) is True:
+                self.journal.info(
+                    "🔇 %.1f s de notre propre voix — rien à transcrire",
+                    len(audio) / mt.SR)
+                return ""
+        except Exception as e:                                # noqa: BLE001
+            # Un défaut d'empreinte ne doit pas faire perdre une parole : on
+            # transcrit, et le filtre d'aval fera son travail comme avant.
+            self.journal.debug("🔇 pré-filtre d'écho indisponible : %s", e)
+        return m.transcrire(audio) or ""
+
+    def _fin_de_tour(self, texte: str) -> float:
+        m = self.moteurs.get(mt.FIN_DE_TOUR)
+        if m is None:
+            # Sans détecteur, on se fie au silence — le comportement d'avant.
+            return 1.0
+        return m.probabilite(texte, self._dernier_assistant)
+
+    # ==================================================================
+    # Écouter
+    # ==================================================================
+    def demarrer(self, peripherique=None) -> tuple[bool, str]:
+        if self.moteurs.get(mt.ECOUTE) is None:
+            return False, ("aucune détection de parole n'est chargée — le "
+                           "micro ne servirait à rien")
+        self._arret.clear()
+        self._fil = threading.Thread(target=self._boucle, name="chaine-voix",
+                                     daemon=True)
+        self._fil.start()
+        self.micro = mi.Micro(self.ecouteur, self._deposer,
+                              peripherique=peripherique,
+                              sur_trame=self._surveiller,
+                              journal=self.journal)
+        return self.micro.demarrer()
+
+    def arreter(self) -> None:
+        self._arret.set()
+        if self.micro is not None:
+            self.micro.arreter()
+            self.micro = None
+            # Une phrase en cours au moment de l'arrêt a bien été DITE.
+            dernier = self.ecouteur.conclure()
+            if dernier is not None:
+                self._segments.put(dernier)
+                # On laisse au ramasseur le temps de la prendre avant de le
+                # réveiller pour la sortie, sinon elle part avec lui.
+                time.sleep(0.05)
+        if self.lecteur is not None:
+            self.lecteur.arreter()
+        fil, self._fil = self._fil, None
+        if fil is not None:
+            # On réveille le ramasseur : sans ce jeton il dort sur sa file
+            # jusqu'au bout de son délai, et l'arrêt paraît lent.
+            self._segments.put(None)
+            fil.join(timeout=2.0)
+        # CE QUI ATTEND PART QUAND MÊME, et c'est le contrat d'au-dessus : une
+        # phrase en cours au moment de l'arrêt A BIEN ÉTÉ DITE. Le rassembleur
+        # ne fait que la retenir le temps d'une reprise possible ; l'arrêt est
+        # une fin de message comme une autre, et plus sûre que le silence.
+        #
+        # APRÈS le `join`, jamais avant : sinon le ramasseur y dépose le
+        # dernier segment pendant qu'on vide, et il repart avec lui.
+        self.rassembleur.battre(parle=False, forcer=True)
+
+    def vider(self) -> int:
+        """Jette ce qui est en cours et ce qui attend. Rend le compte jeté.
+
+        Sans elle, une phrase commencée pendant l'étape précédente se fermait
+        au début de la suivante et la validait toute seule : on n'avait rien
+        dit, et l'essai passait au vert. Un banc qui se valide lui-même ne
+        prouve rien, et il rassure — ce qui est pire.
+        """
+        n = 0
+        self.ecouteur.reinitialiser()
+        while True:
+            try:
+                self._segments.get_nowait()
+                n += 1
+            except queue.Empty:
+                break
+        # Y COMPRIS LE MESSAGE RETENU : « ce qui attend » est exactement ce que
+        # le rassembleur garde. L'oublier ici, et non le livrer : c'est le sens
+        # de `vider`, à l'inverse de l'arrêt.
+        if self.rassembleur.oublier():
+            n += 1
+        self._rouvrir_le_tour()
+        return n
+
+    @property
+    def niveau_db(self) -> float:
+        return self.micro.niveau_db if self.micro is not None else -99.0
+
+    def couper_micro(self, oui: bool = True) -> None:
+        if self.micro is not None:
+            self.micro.couper(oui)
+
+    def ecouter_pendant(self, ecoute: bool) -> None:
+        """Le crochet de `Pipeline` — et il ne DOIT rien faire au micro.
+
+        `ecoute=True` en commençant à parler, `False` en finissant. Le nom dit
+        « surveille », pas « coupe » : il sert à ARMER une surveillance dans
+        les montages où elle ne tourne pas en permanence. Chez nous le
+        barge-in reçoit toutes les trames, tout le temps.
+
+        Je l'ai câblé deux fois de travers — d'abord sur `couper_micro`, qui
+        fermait le micro au premier mot de l'assistant ; puis sur son inverse,
+        qui le fermait à la dernière syllabe et le laissait fermé pour le
+        reste de la séance. Les deux fois, le symptôme était le même et
+        illisible : « micro coupé » dans le journal, puis plus une phrase.
+        **Ce crochet ne touche donc à rien**, et cette méthode existe pour le
+        DIRE plutôt que de laisser un `None` qu'on rebranchera un jour.
+        """
+        return None
+
+    # -- le fil audio : décider, jamais travailler --------------------------
+    def observer(self, rappel: Callable[[object], None]) -> Callable[[], None]:
+        """Fait suivre les trames à quelqu'un d'autre. Rend de quoi le retirer.
+
+        C'est par là que passe l'enrôlement : il a besoin du son brut, il ne
+        doit rien décider, et il doit pouvoir se retirer sans toucher au reste.
+        """
+        self._observateurs.append(rappel)
+
+        def retirer():
+            if rappel in self._observateurs:
+                self._observateurs.remove(rappel)
+        return retirer
+
+    def _surveiller(self, trame) -> None:
+        """Le barge-in, depuis le rappel de capture. **Temps réel.**
+
+        On n'y calcule une empreinte que par FENÊTRE, jamais par trame : une
+        empreinte demande une demi-seconde d'audio, et le verdict ne peut pas
+        changer soixante fois par seconde.
+        """
+        for rappel in list(self._observateurs):
+            try:
+                rappel(trame)
+            except Exception as e:                            # noqa: BLE001
+                self.journal.debug("🎧 observateur : %s", e)
+        if self.lecteur is None:
+            return
+        # `il_parle`, et non `assistant` : ce fichier recoit AUSSI un
+        # parametre `assistant` qui est le VECTEUR de la voix de synthese.
+        # Deux choses differentes sous le meme nom dans le meme fichier,
+        # c'est une confusion qu'on finit toujours par payer (invariant 8).
+        il_parle = self.lecteur.parle
+        depuis = self.lecteur.depuis_la_fin_s
+
+        if il_parle and not self._parlait:
+            # L'ASSISTANT VIENT D'OUVRIR LA BOUCHE. Le verdict d'avant ne vaut
+            # plus rien, et il faut une demi-seconde d'audio pour en former un
+            # neuf. Pendant ce temps-là, le défaut décide de tout :
+            #
+            #   • `False` — « c'est l'utilisateur » — faisait compter notre
+            #     PROPRE voix comme une interruption. À sept cents
+            #     millisecondes, la pause réflexe se déclenchait et la synthèse
+            #     se coupait au milieu de sa phrase, sans que personne ait
+            #     parlé ;
+            #   • `None` — le DOUTE — ne compte pas et n'efface pas. La pause
+            #     ne part donc pas sur du vide, et qui parle vraiment sera
+            #     entendu dès la première fenêtre mesurée.
+            #
+            # Mais on ne doute QUE si l'on saura trancher ensuite : sans modèle
+            # d'empreinte ni voix de synthèse apprise, douter pour toujours
+            # rendrait le barge-in impossible. Là, on garde `False`.
+            self._verdict_echo = None if self._peut_juger_echo() else False
+            # Et l'on ne sait pas encore QUI parle : le doute laisse passer,
+            # sans quoi la première demi-seconde serait un veto systématique.
+            self._droit_de_couper = None
+            self._fenetre_echo = []
+            self._fenetre_parle = []
+            # Et la preuve repart : elle porte sur la phrase qu'on est en train
+            # de lire, pas sur la précédente.
+            self._preuves = 0
+            self._fenetres_lecture = self._fenetres_nous = 0
+        if not il_parle and self._parlait:
+            # LA LECTURE VIENT DE S'ACHEVER : on sait si le micro nous a
+            # entendus. C'est ce fait, et lui seul, qui décide du régime du
+            # barge-in — superposition au haut-parleur, reconnaissance directe
+            # au casque.
+            self._conclure_sur_le_couplage()
+        self._parlait = il_parle
+
+        if not il_parle and depuis > self.echo.garde_s and \
+                not self.bargein.en_pause and self.bargein.ms_parole == 0:
+            # Rien à surveiller : ni lecture en cours, ni traîne, ni parole
+            # déjà commencée. On ne paie rien.
+            self._fenetre_echo = []
+            self._fenetre_parle = []
+            return
+
+        # UN SOUFFLE N'A PAS DE SIGNATURE, et c'est le fond de l'affaire.
+        #
+        # On accumulait toutes les trames, silences compris, puis on tirait une
+        # empreinte de l'ensemble. Une fenêtre à moitié muette ne désigne
+        # personne — elle rend un vecteur qu'on croit mesuré et qui ne l'est
+        # pas — et c'est pourtant lui qui décidait du droit de couper.
+        #
+        # **Mais on ne peut pas simplement JETER les silences**, et c'est le
+        # piège : la segmentation a besoin d'audio CONTIGU pour placer ses
+        # bornes à dix-sept millisecondes près. Recoller des morceaux de parole
+        # lui fabriquerait des frontières qui n'existent pas.
+        #
+        # On garde donc la fenêtre entière POUR ELLE, et l'on note à part
+        # quelles trames portent de la parole : c'est sur celles-là seules
+        # qu'on empreinte.
+        self._fenetre_echo.append(trame)
+        self._fenetre_parle.append(
+            self.ecouteur.derniere_proba >= self.ecouteur.seuil)
+        besoin = self._trames_fenetre_echo()
+        if len(self._fenetre_echo) >= besoin:
+            import numpy as np
+            fenetre = np.concatenate(self._fenetre_echo)
+            # LA PAROLE SEULE, pour tout ce qui identifie.
+            parlees = [t for t, p in zip(self._fenetre_echo,
+                                         self._fenetre_parle) if p]
+            voix = (np.concatenate(parlees) if parlees
+                    else np.zeros(0, dtype="float32"))
+            if len(voix) < int(emp_minimum() * mt.SR):
+                # PAS ASSEZ DE PAROLE POUR IDENTIFIER QUOI QUE CE SOIT. On ne
+                # juge pas — et l'on n'efface pas : la fenêtre continue de
+                # s'allonger jusqu'à en contenir assez, ou jusqu'à sa borne.
+                if len(self._fenetre_echo) >= self._trames_fenetre_max():
+                    self._fenetre_echo = []
+                    self._fenetre_parle = []
+                return
+            # LE CARNET ENTRE DANS LE DUEL, et c'est ce qui manquait.
+            #
+            # `est_nous` sait comparer la fenêtre à NOTRE voix ET à celles
+            # qu'on connaît, puis trancher par CONTRASTE — « de qui est-ce le
+            # plus proche, et de combien ». On l'appelait sans lui donner le
+            # carnet : il retombait donc sur un seuil absolu, « ressemble-t-il
+            # assez à l'assistant », qui ne sait rien dire quand deux voix se
+            # ressemblent.
+            #
+            # Or on SAIT si elles se ressemblent : les deux empreintes sont
+            # là. Une voix d'utilisateur proche de celle de la synthèse est
+            # exactement le cas que le seuil absolu tranchait au hasard, et
+            # que le contraste tranche bien — et quand l'écart est trop mince
+            # pour conclure, il rend un DOUTE plutôt qu'une réponse fausse.
+            self._verdict_echo = self.echo.est_nous(
+                voix, depuis_la_fin_s=depuis,
+                voix_connues=self.suivi.voix)
+            # LA SEULE QUESTION QUI DÉCIDE DU RÉGIME : le micro entend-il
+            # l'ASSISTANT ?
+            #
+            # Pas « le micro entend-il quelque chose » — au casque, ce quelque
+            # chose serait l'utilisateur, et l'on conclurait exactement à
+            # l'envers. Il faut avoir RECONNU notre propre voix pendant qu'on
+            # lisait : c'est la seule observation qui prouve que la synthèse
+            # revient au micro.
+            if il_parle:
+                self._fenetres_lecture += 1
+                if self._verdict_echo is True:
+                    self._fenetres_nous += 1
+            # ET QUI C'EST, dans la même fenêtre. On a déjà payé l'empreinte.
+            #
+            # `pendant_tts` durcit l'exigence parce que le signal est alors un
+            # MÉLANGE — notre voix plus, peut-être, quelqu'un. Au casque il n'y
+            # a pas de mélange : la fenêtre est propre, la mesure vaut ce
+            # qu'elle vaut d'ordinaire, et durcir reviendrait à refuser une
+            # reconnaissance parfaitement bonne. On ne durcit donc que là où il
+            # y a vraiment de quoi douter.
+            self._droit_de_couper = self._droit_de_couper_de(
+                voix,
+                pendant_tts=il_parle and self._on_s_entend is not False)
+
+            # EN CAS DE DOUTE, ON ACCUMULE — on ne jette pas la fenêtre.
+            #
+            # C'est la seconde ressource quand l'acoustique ne tranche plus, et
+            # elle ne coûte que du temps. Une demi-seconde d'audio suffit à
+            # faire une empreinte, pas à la rendre STABLE : une voix change de
+            # timbre sur un mot, une syllabe sourde ressemble à tout le monde.
+            # Rejuger sur la fenêtre suivante, aussi courte, ne ferait que
+            # retirer le même dé.
+            #
+            # Tant qu'on doute, la fenêtre s'ALLONGE donc — et la mesure
+            # suivante porte sur tout ce qu'on a entendu, pas sur le dernier
+            # fragment. Dès qu'un verdict tombe, on repart de zéro : ce qui est
+            # tranché n'a plus à peser sur la suite.
+            #
+            # Bornée, parce qu'une fenêtre qui grandit sans fin finirait par
+            # mêler deux locuteurs et par coûter une empreinte de plus en plus
+            # chère à chaque trame.
+            doute = (self._droit_de_couper is None
+                     or self._verdict_echo is None)
+            if doute and len(self._fenetre_echo) < self._trames_fenetre_max():
+                self.journal.debug(
+                    "🎙 doute — on garde les %.1f s de parole déjà entendues "
+                    "et l'on attend la suite plutôt que de rejuger sur un "
+                    "fragment", len(voix) / mt.SR)
+            else:
+                self._fenetre_echo = []
+                self._fenetre_parle = []
+            # DEUX VOIX PENDANT QUE NOUS PARLONS : L'UNE EST LA NÔTRE.
+            #
+            # C'est le seul raisonnement de ce fichier qui ne dépende d'aucune
+            # ressemblance, et c'est pour cela qu'il vaut. Quand la synthèse
+            # lit, elle est forcément l'une des deux voix entendues — donc
+            # l'autre est quelqu'un, et ce quelqu'un est en train de la couper.
+            # On tranche sans avoir eu à identifier personne dans le mélange,
+            # là où l'empreinte, elle, ne ressemble plus à rien.
+            #
+            # Le morceau mêlé, lui, ne s'attribue pas : on ne le détricote pas,
+            # donc il ne sert qu'à cette décision-là.
+            if il_parle:
+                melange = self._melange(fenetre)
+                # UNE SEULE FENÊTRE NE COUPE PAS — ON CONFIRME.
+                #
+                # La segmentation se trompe parfois d'une fenêtre : un
+                # claquement, une syllabe explosive, une réverbération un peu
+                # forte, et elle voit deux locuteurs là où il n'y en a qu'un.
+                # Sur cette seule mesure, on couperait l'assistant en pleine
+                # phrase — et couper est irréversible, contrairement à la
+                # pause.
+                #
+                # On exige donc que le chevauchement TIENNE sur plusieurs
+                # fenêtres d'affilée. Un défaut de mesure dure une fenêtre ;
+                # quelqu'un qui parle par-dessus dure tout le temps qu'il
+                # parle. C'est la même prudence qu'ailleurs dans ce fichier —
+                # on ne pose un geste irréversible que sur une mesure qui a
+                # survécu à la suivante.
+                # LA PREUVE N'EST PAS LA MÊME SELON LA SORTIE, LA DURÉE SI.
+                #
+                #   • HAUT-PARLEUR — la synthèse revient au micro. Quelqu'un
+                #     qui parle par-dessus produit une SUPERPOSITION, et c'est
+                #     elle qui fait preuve ;
+                #   • CASQUE — elle n'y revient jamais, aucune superposition ne
+                #     se produira. Ce qu'on entend pendant la lecture n'est
+                #     donc JAMAIS notre écho : c'est quelqu'un. La preuve est
+                #     alors la reconnaissance d'une voix DU CARNET portant le
+                #     droit d'interrompre — pas une voix inconnue, pas un
+                #     bruit : le carnet, et le rôle.
+                #
+                # Dans les deux cas la preuve doit TENIR, et tenir la même
+                # durée : `overlap_hold_ms`. Une fenêtre isolée ne met pas la
+                # synthèse en pause.
+                if self._on_s_entend is False:
+                    preuve = self._droit_de_couper is True
+                else:
+                    preuve = melange is True
+                self._preuves = self._preuves + 1 if preuve else 0
+                if self._preuves >= self._preuves_requises:
+                    self._droit_de_couper = True
+                    self._verdict_echo = False
+                    if self._on_s_entend is False:
+                        # AU CASQUE, LA COUPURE EST DIRECTE — et c'est la même
+                        # raison qui l'explique et qui explique la pause
+                        # ailleurs.
+                        #
+                        # La pause réflexe existe pour DÉSAMBIGUÏSER : elle
+                        # retire notre voix du mélange et rend une fenêtre
+                        # propre, sur laquelle on saura enfin dire qui parle.
+                        # Au casque, il n'y a pas de mélange à défaire. La
+                        # fenêtre est déjà propre, la voix est déjà reconnue,
+                        # et elle porte déjà le droit d'interrompre : la mettre
+                        # en pause pour vérifier ce qui est établi n'ajouterait
+                        # qu'un délai avant de rendre la parole à quelqu'un qui
+                        # l'a demandée.
+                        self._couper_net("voix autorisée reconnue "
+                                         "(sortie au casque)")
+                        return
+                elif il_parle and self._on_s_entend is False:
+                    # LE DOUTE PENDANT QU'ON RASSEMBLE LA PREUVE. Il ne compte
+                    # pas et n'efface pas — c'est exactement ce qu'il faut ici :
+                    # laisser passer ferait partir la pause au bout des sept
+                    # cents millisecondes du réflexe, avant que la preuve soit
+                    # faite.
+                    self._verdict_echo = None
+                # ET L'INVERSE N'EST PAS VRAI — LE CASQUE LE PROUVE.
+                #
+                # J'avais écrit la règle miroir : « une seule voix pendant que
+                # nous lisons, donc c'est la nôtre ». Elle semble aussi
+                # certaine que celle du dessus, et elle est FAUSSE.
+                #
+                # Elle suppose que la synthèse revient au micro. Au casque,
+                # elle n'y revient jamais : quand quelqu'un parle par-dessus,
+                # le micro n'entend QUE lui, sans aucune superposition. La
+                # règle conclurait « c'est nous », et le barge-in ne
+                # fonctionnerait plus du tout sur un casque — c'est-à-dire dans
+                # la configuration où il sert le plus.
+                #
+                # Ce que l'absence de superposition apporte vraiment est plus
+                # modeste et plus utile : la fenêtre est PROPRE. Une empreinte
+                # prise dessus vaut quelque chose, alors qu'une empreinte prise
+                # sur un mélange ne vaut rien. On garde donc le verdict d'écho
+                # tel qu'il a été mesuré — c'est le moment où il est fiable.
+
+        v = self.bargein.trame(self.ecouteur.parle, assistant_parle=il_parle,
+                               nous=self._verdict_echo,
+                               # LE DROIT PART AVEC LA TRAME, et pas seulement
+                               # en veto après coup. Le barge-in accumule des
+                               # millisecondes de parole ; les lui laisser
+                               # compter pour une voix qui n'a pas le droit de
+                               # couper, puis annuler sa décision ensuite,
+                               # faisait repartir le compte à la trame suivante
+                               # et le journal se remplissait d'« IGNORÉ ».
+                               droit=self._droit_de_couper)
+
+        # LE DROIT DE COUPER EST UN RÔLE, pas un niveau sonore. Le barge-in ne
+        # décidait que sur l'écho : n'importe quelle voix passant près du poste
+        # — un collègue dans le couloir, quelqu'un qui entre — coupait la
+        # synthèse en cours, alors qu'elle n'a pas même le droit d'alimenter le
+        # modèle. Une voix qu'on refuse d'écouter ne peut pas faire taire
+        # l'assistant : ce serait lui donner par le bruit ce qu'on lui refuse
+        # par le carnet (§ 4.2, échelle des rôles).
+        #
+        # `None` — on ne sait pas trancher — laisse passer : sans modèle
+        # d'empreinte ni voix enrôlée, refuser toute coupure rendrait le
+        # barge-in impossible sur un poste personnel qui marchait.
+        # ET SEULEMENT SI L'ASSISTANT PARLE. Un droit d'INTERROMPRE ne se
+        # demande que s'il y a quelque chose à interrompre.
+        #
+        # Le barge-in rend le même verdict COUPURE dans deux situations que
+        # rien ne distingue ensuite : « on m'a coupé la parole » quand
+        # l'assistant parlait, et « quelqu'un parle depuis 1,2 s, rends-lui la
+        # main » quand il se taisait. Le veto de rôle s'appliquait aux deux —
+        # et la parole d'un inconnu était donc JETÉE alors que personne n'était
+        # en train de parler. Mesuré en séance : « coupure ferme (1184 ms de
+        # parole, l'assistant se taisait) » suivi de « coupure IGNORÉ ».
+        #
+        # Refuser d'ÉCOUTER quelqu'un est un autre réglage — le rôle « ignorée »
+        # du carnet — et il s'applique ailleurs, sur la phrase. Ici on ne juge
+        # que le droit de couper.
+        if (il_parle and v.quoi in (bg.PAUSE, bg.COUPURE)
+                and self._droit_de_couper is False):
+            self.journal.info("🎙 %s IGNORÉ — cette voix n'a pas le droit "
+                              "d'interrompre l'assistant", v.quoi)
+            # ON REMET LE COMPTEUR À ZÉRO. Sans cela la parole continue de
+            # s'accumuler et la coupure repart à la trame suivante : le veto
+            # ne ferait que la retarder d'une image.
+            self._rouvrir_le_tour()
+            return
+
+        if v.quoi in (bg.PAUSE, bg.COUPURE):
+            # ON DIT CE QU'ON A CRU ENTENDRE. Sans le verdict d'écho dans le
+            # journal, une coupure sur sa propre voix se lit exactement comme
+            # une coupure légitime.
+            qui = {True: "notre écho", False: "quelqu'un d'autre",
+                   None: "on ne sait pas"}[self._verdict_echo]
+            self.journal.info("🎙 %s : %d ms de parole attribuée à « %s »",
+                              v.quoi, v.ms_parole, qui)
+        if v.quoi == bg.PAUSE:
+            # RÉVERSIBLE : on se tait, la génération continue. Si l'utilisateur
+            # se ravise, la phrase se rejoue depuis son début.
+            #
+            # ET L'ON SE TAIT VRAIMENT. `arreter()` seul ne coupe que le
+            # morceau en cours : la boucle de lecture enchaînait aussitôt sur
+            # le suivant, et l'assistant n'a jamais cessé de parler. Le micro
+            # restait donc sur un mélange, où rien ne s'identifie — c'est ce
+            # qui empêchait la coupure ferme de partir tant que l'utilisateur
+            # parlait. Voir `Pipeline.suspendre`.
+            self.lecteur.arreter()
+            p = self._pipeline
+            if p is not None:
+                p.suspendre()
+        elif v.motif == "fausse alerte — on rejoue":
+            # ET ON REJOUE VRAIMENT. Je m'étais arrêté à la moitié du contrat :
+            # la pause coupait la lecture et personne ne la reprenait jamais.
+            # Une pause réflexe déclenchée par un bruit — ou par notre propre
+            # écho — tronquait donc la phrase DÉFINITIVEMENT, et l'on croyait
+            # à une synthèse qui s'arrête toute seule.
+            self._rejouer()
+        elif v.quoi == bg.COUPURE:
+            self.lecteur.arreter()
+            self.interruption.lever(f"barge-in — {v.motif}")
+            # ON SORT DE LA PAUSE, sinon la lecture attendrait une reprise qui
+            # ne viendra pas. L'interruption suffirait — `_attendre_la_reprise`
+            # la consulte — mais laisser un drapeau posé derrière soi est une
+            # dette qu'on finit par payer ailleurs.
+            p = self._pipeline
+            if p is not None:
+                p.reprendre()
+            # ET L'ÉCOUTE TOLÈRE UN SILENCE D'AMORÇAGE. Qui vient de couper a
+            # interrompu pour DIRE quelque chose, et il lui faut un instant
+            # pour le formuler. Sans cela, ce temps-là ferme le segment et
+            # coupe sa demande en deux — c'est l'origine des deux réponses
+            # revenues ensemble. (Mécanisme de l'archive,
+            # `bargein_tail_patience_ms`.)
+            self.ecouteur.apres_coupure()
+            # ON NE ROUVRE PAS LE TOUR ICI. Je l'avais ajouté en croyant que le
+            # compteur de parole restait armé — il ne l'est pas, `trame()` le
+            # remet à zéro en rendant la coupure. Ce qui se répétait à
+            # l'identique venait du SEUIL, pas du compteur : une pause était
+            # prise pour un silence, et la coupure repassait à 1,2 s au lieu de
+            # 3 s. Voir `BargeIn.trame`.
+            #
+            # Et rouvrir le tour ici effacerait aussi le plafond de fausses
+            # alertes — donc rearmerait la pause réflexe que ce plafond venait
+            # justement de couper.
+
+    def _droit_de_couper_de(self, fenetre,
+                            pendant_tts: bool = False) -> Optional[bool]:
+        """Celui qu'on entend a-t-il le droit d'interrompre ? `None` = on ne sait.
+
+        **Sans effet de bord.** On ne passe surtout pas par `Suivi.fenetre()` :
+        il tient des votes, une inertie et un locuteur courant, et le nourrir
+        depuis le rappel temps réel ferait basculer le locuteur de la
+        CONVERSATION au rythme de l'écho de l'assistant.
+
+        Trois issues, jamais deux : oui, non, et « on ne sait pas ». Le doute
+        laisse passer — sur un poste sans carnet ni modèle d'empreinte, refuser
+        toute coupure rendrait le barge-in impossible, c'est-à-dire ferait
+        régresser ce qui marchait.
+        """
+        emp = self.moteurs.get(mt.EMPREINTE)
+        # ON COMPARE DÈS QU'ON A DE QUOI COMPARER — le carnet OU l'assistant.
+        #
+        # `not self.suivi.voix` renonçait avant même d'atteindre la ligne qui
+        # compare à l'empreinte de l'assistant, quelques lignes plus bas. Sur un
+        # micro sans voix enrôlée — le cas de tout micro qu'on vient de
+        # brancher — la voix de la SYNTHÈSE ressortait donc « inconnue » : on ne
+        # l'avait comparée à rien. Elle obtenait le doute, le doute laisse
+        # passer, et l'assistant se coupait lui-même.
+        if emp is None or (not self.suivi.voix
+                           and self.suivi.assistant is None):
+            return None
+        try:
+            v = emp.empreinte(fenetre)
+        except Exception as e:                                # noqa: BLE001
+            self.journal.debug("🎙 empreinte de coupure : %s", e)
+            return None
+        if v is None:
+            return None
+        scores = {n: bg.similarite(v, r) for n, r in self.suivi.voix.items()}
+        # NOTRE PROPRE ÉCHO NE COUPE RIEN — et il concourt dans le MÊME
+        # contraste, sans seuil particulier. Absent du lot, il ressemblait
+        # forcément à quelqu'un du carnet, cette personne avait le droit
+        # d'interrompre, et l'assistant se coupait lui-même au milieu de sa
+        # phrase au nom d'un droit accordé à quelqu'un d'autre. L'annonce
+        # d'ouverture ne dépassait pas « bonjour ».
+        if self.suivi.assistant is not None:
+            scores[di.ASSISTANT] = bg.similarite(v, self.suivi.assistant)
+        if not scores:
+            return None
+        qui = max(scores, key=lambda n: scores[n])
+        if qui == di.ASSISTANT:
+            return False
+        # LE SEUIL N'EST PAS LE MÊME SELON QUE LA SYNTHÈSE PARLE OU NON, et
+        # c'est le fond de l'affaire.
+        #
+        # Pendant la lecture, le micro entend un MÉLANGE : la voix de
+        # l'assistant à travers le haut-parleur et la pièce, plus, peut-être,
+        # quelqu'un. Une empreinte prise là-dessus ressemble à tout et à rien —
+        # elle tombe sous le seuil, on la déclare « inconnue », et c'est presque
+        # toujours notre propre voix mal mesurée. Une inconnue qui apparaît
+        # PENDANT que la synthèse parle est donc, très probablement, la
+        # synthèse.
+        #
+        # On exige donc BIEN PLUS pour accorder le droit de couper pendant la
+        # lecture que dans le silence. Le même coefficient dans les deux
+        # situations, c'était traiter un signal propre et un signal mêlé comme
+        # s'ils se valaient.
+        # L'INCONNU CONCOURT ICI AUSSI, et c'est le duel qui compte le plus sur
+        # un poste en open space : la plupart des voix entendues ne sont dans
+        # aucun carnet — un collègue au téléphone, quelqu'un qui passe. Aucune
+        # n'a le droit d'interrompre l'assistant.
+        #
+        # Son score n'est pas un seuil posé à la main : c'est ce qu'un étranger
+        # obtient contre cette voix-là, déduit des ressemblances mutuelles du
+        # carnet (`Suivi.score_inconnu`). La barre est donc celle que CE
+        # carnet rend plausible, et non un chiffre qui ne sait rien de lui.
+        if not self.suivi.bat_l_inconnu(qui, scores[qui]):
+            if pendant_tts:
+                self.journal.debug(
+                    "🎙 %s (%.2f) ne devance pas assez l'inconnu (%.2f) "
+                    "pendant la synthèse — on doute, la pause rendra une "
+                    "fenêtre propre",
+                    qui, scores[qui], self.suivi.score_inconnu(qui))
+                return None
+            return False
+
+        exigence = (self.suivi.seuil_inconnu * self._durcissement_pendant_tts
+                    if pendant_tts else self.suivi.seuil_inconnu)
+        if scores[qui] < exigence:
+            if pendant_tts:
+                # UNE INCONNUE PENDANT LA LECTURE EST UN DOUTE, PAS UN REFUS.
+                #
+                # C'est le piège de ce raisonnement, et il faut l'écrire :
+                # DEUX situations opposées donnent la même mesure. Notre propre
+                # voix mal mesurée dans le mélange sort « inconnue » — mais
+                # l'utilisateur qui parle PAR-DESSUS aussi, puisque la fenêtre
+                # porte alors les deux voix. Refuser sur « inconnue » tuerait
+                # le barge-in légitime, c'est-à-dire exactement ce qu'on veut
+                # préserver.
+                #
+                # On rend donc le DOUTE. Le doute laisse la pause réflexe se
+                # poser — elle est réversible — et la pause retire la voix de
+                # l'assistant du mélange : la fenêtre suivante est propre, et
+                # c'est ELLE qui tranche. Si personne ne parlait, le silence
+                # rend « fausse alerte » et la phrase se rejoue.
+                self.journal.debug(
+                    "🎙 voix indistincte pendant la synthèse (%.2f < %.2f) — "
+                    "on doute, la pause rendra une fenêtre propre",
+                    scores[qui], exigence)
+                return None
+            # DANS LE SILENCE, la mesure est propre : rien de connu ne
+            # ressemble, c'est un inconnu, et un inconnu ne coupe pas.
+            # Au-dessus du seuil on raccroche à la plus proche et c'est son
+            # rôle qui tranche (reconnaissance par CONTRASTE, § 4.2).
+            return False
+
+        # ÊTRE LE PLUS PROCHE NE SUFFIT PAS : IL FAUT L'ÊTRE D'ASSEZ LOIN.
+        #
+        # Le plancher au-dessus répond à « quelqu'un de connu ressemble-t-il à
+        # cette voix ». Il ne répond PAS à « lequel », et c'est pourtant la
+        # question qui décide ici — parce que les rôles diffèrent d'une
+        # personne à l'autre.
+        #
+        #   A à 0,80 contre B à 0,30 — l'écart est franc, c'est A ;
+        #   A à 0,60 contre B à 0,50 — c'est pile ou face, et si A peut
+        #     interrompre quand B ne le peut pas, on vient d'accorder à B les
+        #     droits de A sur un dixième de point.
+        #
+        # La marge exigée dépend de la PAIRE : entre deux voix déjà proches
+        # l'une de l'autre, un même écart vaut moins. Sous cette marge on ne
+        # tranche pas — le doute laisse la pause faire son travail, et c'est
+        # elle qui rendra une fenêtre où l'écart sera net.
+        classes = sorted(scores, key=lambda n: scores[n], reverse=True)
+        second = classes[1] if len(classes) > 1 else None
+        if second is not None:
+            ecart = scores[qui] - scores[second]
+            if self.suivi.doute_entre(ecart, qui, second):
+                # LE DOUTE APPELLE D'AUTRES FAITS, il ne s'arrête pas là.
+                #
+                # L'acoustique n'a plus rien à dire ; d'autres choses, si. La
+                # CONTINUITÉ d'abord : de deux candidats qu'on ne sait pas
+                # séparer, celui qui menait déjà la conversation est le plus
+                # probable, et il ne coûte rien de le savoir. C'est aussi ce
+                # qui rattrape une voix qui change de timbre sur un mot — la
+                # même personne, mesurée un instant comme une autre.
+                if self.suivi.courant in (qui, second):
+                    retenu = self.suivi.courant
+                    self.journal.debug(
+                        "🎙 %s (%.2f) et %s (%.2f) trop proches — c'est %s qui "
+                        "menait, on lui laisse la parole",
+                        qui, scores[qui], second, scores[second], retenu)
+                    return rl.peut_interrompre(self.roles.role(retenu))
+                # PERSONNE NE MENAIT : ON NE COUPE PAS.
+                #
+                # Et c'est `False`, pas `None`. Les deux doutes de cette
+                # fonction n'ont rien à voir, et les confondre coûtait cher :
+                #
+                #   • `None` — « je n'ai pas pu juger » : ni modèle
+                #     d'empreinte, ni carnet, ni empreinte tirable. Là, laisser
+                #     passer est juste, sinon un poste sans carnet perdrait son
+                #     barge-in, qui marchait ;
+                #   • ICI — « j'ai jugé, et c'est ambigu ». On a mesuré, on
+                #     sait que deux personnes se disputent la fenêtre, et l'on
+                #     ne sait pas laquelle parle. Couper reviendrait à trancher
+                #     à pile ou face une décision irréversible, en prêtant
+                #     peut-être à l'un les droits que l'autre n'a pas.
+                #
+                # Rien n'est perdu : la fenêtre continue de s'allonger, et
+                # celle d'après tranchera peut-être. Une coupure manquée se
+                # rattrape en une seconde ; une coupure fausse jette un tour.
+                self.journal.debug(
+                    "🎙 %s (%.2f) et %s (%.2f) trop proches pour trancher — on "
+                    "ne coupe pas, et l'on accumule",
+                    qui, scores[qui], second, scores[second])
+                return False
+        return rl.peut_interrompre(self.roles.role(qui))
+
+    @property
+    def _durcissement_pendant_tts(self) -> float:
+        """De combien on relève l'exigence quand la synthèse parle.
+
+        1,0 = même seuil qu'au silence. Au-dessus, il faut ressembler
+        davantage à quelqu'un de connu pour avoir le droit de le couper.
+        """
+        return max(1.0, bg._decimal(self.cfg, "echo_durcissement", 1.3))
+
+    def _peut_juger_echo(self) -> bool:
+        """A-t-on de quoi reconnaître notre propre voix ?"""
+        return (self.moteurs.get(mt.EMPREINTE) is not None
+                and self.echo.reference is not None)
+
+    def _trames_fenetre_echo(self) -> int:
+        """La fenêtre d'analyse, RACCOURCIE pour tenir avant la pause réflexe.
+
+        Une empreinte demande une demi-seconde ; la pause réflexe se déclenche
+        à sept cents millisecondes. Une fenêtre de neuf cents — le réglage par
+        défaut, pensé pour la diarisation — arrive donc TOUJOURS après la
+        décision qu'elle devait éclairer. On la rogne ici, sans descendre sous
+        le minimum de l'empreinte : en deçà elle n'est pas fausse, elle est
+        instable, ce qui est pire.
+        """
+        from core.voix.moteurs.empreinte import MINIMUM_S
+        large = bg._decimal(self.cfg, "speaker_window_ms", 900) / 1000.0
+        pause = bg._decimal(self.cfg, "bargein_pause_ms", 700) / 1000.0
+        secondes = max(MINIMUM_S, min(large, pause * 0.7 if pause else large))
+        # On ARRONDIT VERS LE HAUT : tronquer rendait 0,48 s là où l'empreinte
+        # en exige 0,50, et une empreinte trop courte n'est pas fausse, elle
+        # est instable — elle rendrait des similarités qu'on croirait mesurées.
+        import math
+        return max(1, math.ceil(secondes * mt.SR / mt.TRAME))
+
+    def _rouvrir_le_tour(self) -> None:
+        """Remet le barge-in à zéro — ET LÈVE LA PAUSE DE LECTURE AVEC LUI.
+
+        LES DEUX NE PEUVENT PAS SE DÉSYNCHRONISER, et les avoir laissés
+        indépendants a coûté toute la voix d'une séance.
+
+        `BargeIn.ouvrir_tour()` remet `_en_pause` à `False`. Or la reprise de
+        la lecture ne part que de deux endroits : la fausse alerte — qui exige
+        `_en_pause` — et la coupure ferme. Une remise à zéro entre les deux
+        efface donc le souvenir de la pause SANS lever la suspension : plus
+        aucune fausse alerte n'est possible, aucune coupure n'arrive, et la
+        lecture attend indéfiniment. L'assistant ne dit plus un mot de la
+        session, et rien à l'écran ne le dit.
+
+        Le chemin le plus court y menait en un seul barge-in : on coupe, la
+        pause se pose, la phrase se ferme, elle est livrée — et `_livrer`
+        rouvre le tour.
+        """
+        self.bargein.ouvrir_tour()
+        p = self._pipeline
+        if p is not None and p.suspendu:
+            self.journal.debug("🔊 le tour repart — la lecture aussi")
+            p.reprendre()
+
+    def _rejouer(self) -> None:
+        """Reprend la phrase interrompue DEPUIS SON DÉBUT.
+
+        Reprendre au milieu d'un mot donnerait l'air d'avoir bafouillé, et
+        celui qui a bougé sa chaise ne comprendrait pas ce qu'on lui répète.
+        """
+        p = self._pipeline
+        if p is None:
+            return
+        try:
+            demande = p.rejouer()
+            # ON LÈVE LA PAUSE APRÈS avoir posé la demande, jamais avant : la
+            # boucle de lecture sort de son attente et lit aussitôt le drapeau.
+            # Dans l'autre ordre, elle repartirait sur le morceau SUIVANT et la
+            # phrase interrompue serait perdue — ce que la reprise existe
+            # précisément pour éviter.
+            p.reprendre()
+            if demande:
+                self.journal.info("🔊 fausse alerte — on reprend la phrase "
+                                  "depuis son début")
+        except Exception as e:                                # noqa: BLE001
+            self.journal.debug("🔊 reprise : %s", e)
+
+    def _deposer(self, segment: mi.Segment) -> None:
+        """Appelé depuis le fil AUDIO. On dépose et l'on rend la main."""
+        self._segments.put(segment)
+
+    # -- le fil de travail : identifier, puis livrer ------------------------
+    def _boucle(self) -> None:
+        while not self._arret.is_set():
+            try:
+                segment = self._segments.get(timeout=0.2)
+            except queue.Empty:
+                # LE BATTEMENT. C'est ici que le message retenu finit par
+                # partir : le rassembleur n'a pas de fil à lui, et c'est voulu
+                # — livrer depuis son côté ferait entrer une phrase dans la
+                # conversation pendant qu'une autre s'y trouve déjà.
+                self._battre()
+                continue
+            if segment is None:
+                return
+            try:
+                self._traiter(segment)
+            except Exception as e:                            # noqa: BLE001
+                self.journal.warning("🎧 segment ignoré : %s", e)
+            self._battre()
+
+    def _battre(self) -> None:
+        """Un tour d'horloge du rassembleur. Ne lève jamais : le fil doit vivre."""
+        try:
+            self.rassembleur.battre(self.ecouteur.parle)
+        except Exception as e:                                # noqa: BLE001
+            self.journal.warning("🧩 rassemblement : %s", e)
+
+    def _traiter(self, segment: mi.Segment) -> None:
+        self._sur_segment(segment)
+        if not segment.retenu or not segment.texte:
+            return
+        # LA SEGMENTATION S'OCCUPE DES ZONES MÊLÉES, et elle le fait mieux
+        # qu'un rejet en bloc. Je jetais d'abord tout segment où une
+        # superposition apparaissait : une phrase de dix secondes partait à la
+        # poubelle parce qu'un « oui » l'avait chevauchée sur trois dixièmes.
+        # Les zones NETTES sont parfaitement attribuables ; seules les zones
+        # mêlées ne le sont pas, et `_qui_par_zones` ne nomme que sur les
+        # premières.
+        nom, provisoire, echo = self._qui(segment.audio)
+        # LE FILET PAR LE TEXTE, et il est indépendant de toute empreinte.
+        #
+        # On SAIT ce qu'on vient de dire. Quand la transcription rend, mot pour
+        # mot, la phrase que la synthèse était en train de lire, aucune mesure
+        # acoustique n'a besoin d'entrer en jeu : c'est notre écho. Mesuré en
+        # séance, l'application a transcrit sa propre réponse — « Bonsoir,
+        # Gautier. Ravid être votre copilote ce soir. » — l'a attribuée à
+        # l'utilisateur et l'a RENVOYÉE AU MODÈLE, qui a répondu à sa propre
+        # phrase. Deux tours de conversation perdus, et une confusion que le
+        # modèle a lui-même remarquée.
+        #
+        # Ce filet ne remplace pas l'empreinte : il rattrape ce qu'elle laisse
+        # passer quand elle est prise sur un signal mêlé, c'est-à-dire
+        # précisément quand elle est le moins fiable.
+        if not echo and self._est_notre_texte(segment.texte):
+            self.journal.info("🔇 « %s » est ce que je viens de dire — c'est "
+                              "mon écho, rien ne remonte", segment.texte[:60])
+            return
+        # NOTRE PROPRE VOIX NE FAIT PAS UN TOUR DE PAROLE. Le contraste l'a
+        # désignée : elle ressemble plus à elle-même qu'à quiconque du carnet,
+        # ce qui est la seule chose à vérifier. Tant qu'elle n'était pas dans
+        # le lot, elle prenait le nom de la personne qui lui ressemblait le
+        # plus, avec ses droits — et la réponse de l'assistant repartait au
+        # modèle comme une question.
+        if echo:
+            # AU JOURNAL, PAS DANS LA CONVERSATION. C'est un non-événement : à
+            # chaque phrase que l'assistant prononce, son écho revient et l'on
+            # écrit une ligne. Le fil se remplit de « ce n'était pas quelqu'un »
+            # entre deux tours de parole, et l'on finit par ne plus lire les
+            # lignes qui, elles, disent quelque chose. Ce qui vaut d'être vu,
+            # c'est un rejet qu'on ne s'explique pas — pas celui qu'on attend.
+            self.journal.info("🔇 c'était ma propre voix — rien ne remonte")
+            return
+        role = self._role(nom)
+
+        # LA GARDE QUI COMPTE LE PLUS. Sans elle, n'importe qui passant près du
+        # poste commande l'agent (§ 4.5, règle 1).
+        if not rl.peut_parler(role):
+            # ON DIT DE COMBIEN ON A MANQUÉ. « Un inconnu n'a pas la parole »
+            # ne permet pas de savoir s'il faut enrôler, baisser le seuil, ou
+            # chercher un défaut : le chiffre, lui, tranche.
+            # LE CHIFFRE PART À L'ÉCRAN, pas seulement au journal — et pour un
+            # locuteur PROVISOIRE autant que pour un anonyme. Le diagnostic
+            # était conditionné à `nom is None`, or `_personne()` rend
+            # « Inconnu 1 » : le seul cas où l'on voulait le chiffre était
+            # justement celui où il ne s'affichait pas. On lisait « une voix
+            # inconnue n'a pas la parole » sans jamais savoir si le seuil était
+            # manqué de deux centièmes ou de moitié.
+            pourquoi, notre_echo = (self._pourquoi_inconnu(segment.audio)
+                                    if nom is None or provisoire
+                                    else ("", False))
+            self.journal.info(
+                "🗣 « %s » : %s n'a pas la parole — rien ne part.%s",
+                segment.texte[:40], nom or "un inconnu", pourquoi)
+            # NOTRE PROPRE ÉCHO NE S'AFFICHE PAS — IL SE JOURNALISE.
+            #
+            # Un écho refusé est le fonctionnement normal, pas un incident : à
+            # chaque phrase que l'assistant prononce, sa voix revient au micro.
+            # L'écrire dans le fil de conversation le remplit de « une voix
+            # inconnue n'a pas la parole » entre deux tours — relevé en séance,
+            # une douzaine de fois pour une seule conversation — et l'on finit
+            # par ne plus lire les lignes qui, elles, disent quelque chose.
+            #
+            # Le diagnostic complet reste au journal : rien n'est perdu, c'est
+            # sa PLACE qui change.
+            if not notre_echo:
+                self._sur_rejet(f"🔇 {nom or 'une voix inconnue'} n'a pas la "
+                                f"parole — rien n'est parti au modèle."
+                                + (f"\n  {pourquoi.strip()}"
+                                   if pourquoi else ""))
+            return
+
+        # ON NE LIVRE PAS ENCORE. La phrase est attribuée et elle a la parole,
+        # mais rien ne dit qu'elle est FINIE : le rassembleur laisse au
+        # locuteur le temps de reprendre son souffle avant qu'elle ne parte.
+        self.rassembleur.accueillir(
+            Phrase(texte=segment.texte, locuteur=nom, role=role,
+                   provisoire=provisoire, ms_parole=segment.ms_parole,
+                   audio=segment.audio))
+
+    def _livrer(self, phrase: Phrase) -> None:
+        """Le message est complet : il entre dans la conversation.
+
+        L'ouverture du tour est ICI et non à l'attribution : elle prépare la
+        réponse de l'assistant. L'ouvrir dès le premier morceau remettrait à
+        zéro la surveillance du barge-in pendant que l'utilisateur parle
+        encore, c'est-à-dire précisément quand elle sert.
+        """
+        self.suivi.ouvrir_tour()
+        self._rouvrir_le_tour()
+        self._sur_phrase(phrase)
+
+    def _melange(self, audio) -> Optional[bool]:
+        """Deux voix portent-elles ce morceau ? **`None` = on ne sait pas.**
+
+        Les trois réponses sont utilisées, et c'est pour cela qu'il en faut
+        trois. `True` prouve qu'on nous coupe pendant que nous lisons ; `False`
+        prouve l'inverse — une seule voix, et si nous lisons, c'est la nôtre.
+        Un `False` fabriqué à partir d'un doute donnerait donc cette seconde
+        certitude sans l'avoir mesurée, et ferait taire un vrai barge-in.
+        """
+        moteur = self.moteurs.get(mt.CHEVAUCHEMENT)
+        if moteur is None:
+            return None
+        try:
+            part = moteur.part_melangee(audio)
+        except Exception as e:                                # noqa: BLE001
+            self.journal.debug("👥 superposition : %s", e)
+            return None
+        if part is None:
+            return None
+        if part >= self._seuil_melange:
+            self.journal.info("👥 deux voix en même temps (%.0f %% des "
+                              "trames) — quelqu'un parle par-dessus", part * 100)
+            return True
+        return False
+
+    def _est_melange(self, audio) -> bool:
+        """La même question, quand le doute doit valoir « non ».
+
+        Sert au fil de TRAVAIL, où l'on décide d'attribuer ou de jeter : là,
+        ne pas savoir ne doit pas faire jeter la parole de quelqu'un.
+        """
+        return self._melange(audio) is True
+
+    @property
+    def _seuil_melange(self) -> float:
+        return min(1.0, max(0.05, bg._decimal(self.cfg, "overlap_min", 0.3)))
+
+    def voix_proches_de_l_assistant(self) -> list[tuple[str, float]]:
+        """Les voix du carnet qui ressemblent à celle de la synthèse.
+
+        **On peut le SAVOIR, donc on doit le dire.** Les deux empreintes sont
+        là ; les comparer ne coûte rien et répond à la seule question qui
+        décide si la détection automatique est fiable pour cette personne.
+
+        C'est le cas que le mode « auto » ne sait pas trancher : quelqu'un dont
+        la voix ressemble à celle de la synthèse, au casque, qui parle par-
+        dessus. On le reconnaît comme étant nous, on en conclut que le micro
+        nous entend, et le barge-in se met à attendre une superposition qui ne
+        viendra jamais.
+
+        Plutôt que de se tromper en silence, on le dit à l'ouverture — et le
+        réglage « haut-parleur / casque » est là pour trancher à la main.
+
+        **PAR CONTRASTE, comme tout le reste.** « Ressemble à la synthèse » ne
+        veut rien dire dans l'absolu : 0,55 est énorme entre deux timbres que
+        tout sépare, et négligeable entre deux voix du même registre. La
+        question qui a un sens est relative — *la synthèse ressemble-t-elle à
+        cette personne AUTANT QUE les autres personnes lui ressemblent ?* Si
+        oui, rien ne permettra de les distinguer, et c'est cela qu'il faut
+        dire.
+        """
+        ref = self.suivi.assistant
+        voix = self.suivi.voix
+        if ref is None or not voix:
+            return []
+        proches = [(nom, bg.similarite(v, ref)) for nom, v in voix.items()]
+        # L'ÉTALON : ce que « se ressembler » vaut DANS CE CARNET. On le
+        # mesure sur les voix elles-mêmes, entre elles.
+        entre_elles = [bg.similarite(a, b)
+                       for i, a in enumerate(voix.values())
+                       for b in list(voix.values())[i + 1:]]
+        if entre_elles:
+            etalon = max(entre_elles)
+        else:
+            # UNE SEULE VOIX ENRÔLÉE : il n'y a rien à quoi comparer, et le
+            # dire vaut mieux que d'inventer un étalon. On retombe alors sur le
+            # seuil déclaré, faute de mieux — et parce qu'un carnet d'une seule
+            # voix est justement le cas où la confusion coûte le plus.
+            etalon = self.suivi.seuil
+        return sorted(((n, s) for n, s in proches if s >= etalon),
+                      key=lambda x: x[1], reverse=True)
+
+    def _couper_net(self, motif: str) -> None:
+        """Coupe la lecture SANS passer par la pause réflexe.
+
+        Réservé au cas où il n'y a rien à désambiguïser : la fenêtre est
+        propre, la voix est au carnet, et son rôle l'autorise à interrompre.
+        Tout ce que la pause aurait servi à établir l'est déjà.
+        """
+        self.journal.info("🎙 coupure directe — %s", motif)
+        self.lecteur.arreter()
+        self.interruption.lever(f"barge-in — {motif}")
+        # Le silence d'amorçage : qui coupe a interrompu pour DIRE quelque
+        # chose, et il lui faut un instant pour le formuler.
+        self.ecouteur.apres_coupure()
+        # ET LE TOUR REPART À ZÉRO, sans quoi la preuve resterait faite et la
+        # coupure se relèverait à la trame suivante.
+        self._rouvrir_le_tour()
+        self._preuves = 0
+
+    @property
+    def _on_s_entend(self) -> Optional[bool]:
+        """LE MICRO ENTEND-IL L'ASSISTANT ? C'est toute la question.
+
+        `True` = haut-parleur : la synthèse revient au micro, donc une voix qui
+        s'y ajoute produit une SUPERPOSITION. `False` = casque : elle n'y
+        revient jamais, aucune superposition ne se produira, et l'attendre
+        rendrait le barge-in impossible. `None` = on ne sait pas encore.
+
+        **Le réglage prime sur la mesure**, et c'est sa raison d'être : la
+        reconnaissance de notre propre voix peut se tromper, et une détection
+        fausse ferait taire le barge-in ou le rendrait nerveux sans qu'on
+        comprenne pourquoi. Qui sait ce qu'il a branché doit pouvoir le dire.
+        """
+        dit = str(self.cfg.lire("core.sortie_audio", "auto") or "auto").lower()
+        if dit.startswith("haut"):
+            return True
+        if dit.startswith("casque"):
+            return False
+        return self._couplage_constate
+
+    def _conclure_sur_le_couplage(self) -> None:
+        """Ce qu'on a constaté pendant la lecture qui s'achève.
+
+        **Reconnaître notre voix le PROUVE ; ne pas la reconnaître le
+        suggère.** Une lecture pendant laquelle on ne s'est pas reconnu peut
+        être une phrase courte, un passage couvert, une empreinte mal prise ;
+        trois de suite, c'est que la synthèse ne revient pas au micro. On
+        n'inverse donc pas la conclusion sur une seule.
+        """
+        mesurees, nous = self._fenetres_lecture, self._fenetres_nous
+        self._fenetres_lecture = self._fenetres_nous = 0
+        if not mesurees:
+            return
+        part = nous / mesurees
+        # ON EXIGE QUE CE SOIT NOUS PRESQUE TOUT DU LONG, et c'est ce qui ferme
+        # le seul trou qui restait au mode automatique.
+        #
+        # Le cas : un utilisateur AU CASQUE dont la voix ressemble à celle de
+        # la synthèse, et qui coupe pendant qu'elle lit. On le reconnaît comme
+        # étant « nous », on en conclut que le micro nous entend, et le
+        # barge-in se met alors à attendre une superposition qui ne se
+        # produira JAMAIS — un seul faux positif tuait la fonction pour toute
+        # la session.
+        #
+        # Ce qui les sépare n'est pas la ressemblance, c'est la DURÉE. Notre
+        # écho est là du premier au dernier mot de la lecture, puisque c'est le
+        # haut-parleur qui le produit. Quelqu'un qui coupe n'est là qu'un
+        # instant — une seconde ou deux sur dix. Une fraction suffit donc à les
+        # distinguer, là où un seul « oui » ne le pouvait pas.
+        #
+        # Il reste un cas qu'aucune mesure ne tranchera : cette même personne
+        # parlant par-dessus la lecture ENTIÈRE. C'est précisément à cela que
+        # servent les positions « haut-parleur » et « casque » du réglage.
+        if part >= self._part_echo_requise:
+            if self._couplage_constate is not True:
+                self.journal.info(
+                    "🎧 le micro entend l'assistant (%.0f %% de la lecture) — "
+                    "le barge-in attendra une SUPERPOSITION pour mettre la "
+                    "synthèse en pause", part * 100)
+            self._couplage_constate = True
+            self._lectures_muettes = 0
+            return
+        self._lectures_muettes += 1
+        if self._couplage_constate is not False and self._lectures_muettes >= 3:
+            self._couplage_constate = False
+            self.journal.info(
+                "🎧 le micro n'entend PAS l'assistant (casque, ou sortie "
+                "séparée) — aucune superposition ne se produira jamais : le "
+                "barge-in s'appuiera directement sur la reconnaissance d'une "
+                "voix autorisée du carnet")
+
+    def _trames_fenetre_max(self) -> int:
+        """Jusqu'où la fenêtre peut s'allonger quand on doute.
+
+        L'accumulation ne coûte que du temps, mais elle en coûte de deux
+        façons : une empreinte se paie à chaque fois sur TOUT ce qu'on a
+        gardé, et une fenêtre trop large finit par mêler deux locuteurs — donc
+        par rendre exactement le doute qu'elle devait lever.
+
+        Trois secondes : bien au-delà de ce qu'il faut pour une empreinte
+        stable, bien en deçà de ce qu'il faut pour changer de locuteur.
+        """
+        large = max(0.5, bg._decimal(self.cfg, "echo_accumul_max_s", 3.0))
+        return max(1, int(large * mt.SR / mt.TRAME))
+
+    @property
+    def _part_echo_requise(self) -> float:
+        """Quelle part d'une lecture doit être reconnue comme la nôtre.
+
+        C'est une PART, donc déjà une mesure relative : elle se compare à la
+        lecture elle-même, pas à une échelle. Notre écho occupe une lecture du
+        premier au dernier mot ; quelqu'un qui coupe n'en occupe qu'un
+        fragment. La moitié sépare les deux avec une marge confortable des deux
+        côtés.
+        """
+        return min(1.0, max(0.1, bg._decimal(self.cfg,
+                                             "echo_part_lecture", 0.5)))
+
+    @property
+    def _preuves_requises(self) -> int:
+        """Combien de fenêtres d'affilée font la DURÉE de preuve exigée.
+
+        On règle une DURÉE — « il faut une seconde deux » — et non un nombre de
+        fenêtres. Un compte de fenêtres ne veut rien dire tant qu'on ne sait
+        pas ce que dure une fenêtre, et cette taille suit la pause réflexe : le
+        même « 2 » vaudrait une seconde ici et deux secondes ailleurs.
+
+        **Au haut-parleur, le barge-in ajoute SON délai après le nôtre.** La
+        preuve lève le veto ; la pause réflexe part ensuite, au bout de
+        `bargein_pause_ms`. Le temps total avant que la synthèse se taise est
+        donc la somme des deux, et c'est ce total que l'utilisateur règle. On
+        ne garde ici que le reste.
+
+        Au casque il n'y a pas de reste à retrancher : la coupure est directe,
+        et la durée exigée est exactement celle qui est réglée.
+        """
+        fenetre_s = self._trames_fenetre_echo() * mt.TRAME / mt.SR
+        tenue_s = max(0.0, bg._decimal(self.cfg, "overlap_hold_ms", 1200)) / 1000
+        if self._on_s_entend is not False:
+            reflexe_s = max(0.0, bg._decimal(self.cfg,
+                                             "bargein_pause_ms", 700)) / 1000
+            tenue_s = max(0.0, tenue_s - reflexe_s)
+        if fenetre_s <= 0:
+            return 1
+        return max(1, math.ceil(tenue_s / fenetre_s))
+
+    def _est_notre_texte(self, texte: str) -> bool:
+        """Ce qu'on vient de transcrire est-il ce que la synthèse lisait ?
+
+        **On ne compare qu'à la phrase EN COURS ou toute fraîche.** Comparer à
+        tout l'historique ferait taire l'utilisateur qui répète à l'assistant
+        ce qu'il vient de dire — ce qui arrive tout le temps, et légitimement.
+        """
+        dit = (self._dernier_assistant or "").strip()
+        if not dit or not texte:
+            return False
+        if not self.lecteur.parle and \
+                self.lecteur.depuis_la_fin_s > self.echo.garde_s:
+            # La synthèse s'est tue depuis un moment : ce n'est plus un écho,
+            # c'est quelqu'un qui parle. La garde d'écho est la même que celle
+            # du barge-in, et pour la même raison — la traîne d'un
+            # haut-parleur et la réverbération d'une pièce.
+            return False
+        a, b = _mots(texte), _mots(dit)
+        if len(a) < 3:
+            # Trop court pour conclure. « oui » se retrouve dans n'importe
+            # quelle phrase, et le jeter ferait perdre les réponses les plus
+            # utiles — ce sont les plus brèves.
+            return False
+        communs = len(a & b)
+        return communs / len(a) >= self._recouvrement_echo
+
+    @property
+    def _recouvrement_echo(self) -> float:
+        """Quelle part des mots entendus doit venir de ce qu'on lisait."""
+        return min(1.0, max(0.5, bg._decimal(self.cfg,
+                                             "echo_text_overlap", 0.7)))
+
+    def _pourquoi_inconnu(self, audio) -> tuple[str, bool]:
+        """De combien la meilleure voix connue a-t-elle manqué le seuil ?
+
+        Rend `(diagnostic, c'est notre écho)`. Le second sert à décider OÙ le
+        dire : un écho qu'on refuse n'est pas un rejet, c'est le fonctionnement
+        normal, et il n'a rien à faire dans le fil de conversation. Le calcul
+        est ici parce que l'empreinte y est déjà tirée — la refaire chez
+        l'appelant coûterait un second passage du modèle par segment.
+
+        **Le classement doit être celui de la DÉCISION, pas un autre.** Deux
+        écarts s'étaient glissés ici, et ensemble ils rendaient le diagnostic
+        trompeur au point de faire chercher la panne ailleurs :
+
+        • l'assistant ne figurait pas au classement, alors qu'il CONCOURT dans
+          `Suivi.fenetre`. On lisait « le plus proche est Lucas à 0,10 » d'un
+          segment qui était la voix de synthèse — et rien ne le disait ;
+        • le seuil affiché était `user_similarity_min` (0,45), qui ne refuse
+          personne : il ne fait que signaler une voix atypique. Celui qui
+          refuse est `new_voice_max_similarity` (0,15). Manquer 0,15 de cinq
+          centièmes et manquer 0,45 de trente-cinq ne se corrigent pas de la
+          même façon.
+        """
+        emp = self.moteurs.get(mt.EMPREINTE)
+        if emp is None or (not self.suivi.voix and self.suivi.assistant is None):
+            return "", False
+        v = emp.empreinte(audio)
+        if v is None:
+            return "  (empreinte indisponible — segment trop court ?)", False
+        candidats = dict(self.suivi.voix)
+        if self.suivi.assistant is not None:
+            candidats[di.ASSISTANT] = self.suivi.assistant
+        proches = sorted(((bg.similarite(v, ref), nom)
+                          for nom, ref in candidats.items()),
+                         reverse=True)
+        if not proches:
+            return "", False
+        score, qui = proches[0]
+        dit = (f"  Le plus proche est {qui} à {score:.2f}, et le seuil "
+               f"au-dessous duquel on déclare une voix inédite est à "
+               f"{self.suivi.seuil_inconnu:.2f}.")
+        if qui == di.ASSISTANT:
+            # ON LE DIT EN CLAIR. Un écho qu'on refuse est le comportement
+            # ATTENDU, pas un rejet à corriger — et confondre les deux fait
+            # chercher un défaut de reconnaissance là où tout fonctionne.
+            dit += "  (c'est notre propre voix : rien à corriger.)"
+        return dit, qui == di.ASSISTANT
+
+    def _role(self, nom: Optional[str]) -> str:
+        """Le rang de ce locuteur — ou la présomption d'utilisateur unique.
+
+        **Un carnet VIDE n'est pas un carnet qui refuse.** Sans aucune voix
+        enrôlée, il n'y a personne à distinguer : ne pas savoir NOMMER
+        quelqu'un n'est pas savoir qu'il n'a pas le droit de parler. Rendre
+        `ignoree` faisait taire l'application d'autant plus sûrement qu'elle
+        était mieux équipée — modèle d'empreinte chargé, carnet neuf, et plus
+        une phrase ne passait, sans que rien ne dise pourquoi.
+
+        Dès qu'UNE voix est enrôlée, en revanche, la règle reprend : on ne
+        prête pas à un inconnu les droits d'un habitué.
+        """
+        if not self.suivi.voix and not self.roles.voix():
+            return rl.DEFAUT
+        return self.roles.role(nom)
+
+    def _qui(self, audio) -> tuple[Optional[str], bool, bool]:
+        """Le locuteur, s'il est provisoire, et si c'est NOTRE écho.
+
+        Sans carnet ni modèle, on présume UN SEUL utilisateur : c'est le
+        comportement d'avant, et il est correct sur un poste personnel. Rendre
+        « inconnu » ferait taire une application qui marchait.
+        """
+        # « Reconnaître les voix » DÉCOCHÉE vaut « pas de modèle » : la case
+        # promet qu'on ne cherche plus qui parle, et l'ignorer faisait
+        # reconnaître quand même — donc taire quelqu'un au nom d'un réglage
+        # qu'il venait de décocher.
+        if (not self.suivi.reconnait
+                or self.moteurs.get(mt.EMPREINTE) is None):
+            return (self.roles.autorite()
+                    or (self.roles.voix()[0] if self.roles.voix() else None),
+                    False, False)
+        # UN CARNET VIDE VEUT DIRE « JE NE SAIS PAS QUI C'EST », JAMAIS « ce
+        # n'est pas moi ». `not self.suivi.voix` figurait dans ce test, et il
+        # rendait `echo=False` par construction : le veto « c'était ma propre
+        # voix » était mort dès qu'aucune voix n'était enrôlée. La phrase
+        # d'accueil de l'assistant repartait alors au cerveau comme un tour de
+        # parole de « quelqu'un » — constaté en séance, journal à l'appui.
+        #
+        # Or l'empreinte de l'assistant, elle, est posée à part et suffit à
+        # trancher : `Suivi.fenetre` sait répondre avec `voix={}` dès que
+        # `assistant` existe. Sans elle non plus, on retombe sur la présomption
+        # d'utilisateur unique — mais on ne la prend plus pour une certitude.
+        if not self.suivi.voix and self.suivi.assistant is None:
+            return (self.roles.autorite()
+                    or (self.roles.voix()[0] if self.roles.voix() else None),
+                    False, False)
+        # LA SEGMENTATION D'ABORD, quand elle est là : elle rend les BORNES du
+        # segment — qui parle où, et où ça se superpose — à dix-sept
+        # millisecondes près. Sans elle, on retombe sur la fenêtre unique, qui
+        # est ce que faisait l'application avant.
+        par_zones = self._qui_par_zones(audio)
+        if par_zones is not None:
+            return par_zones
+        a = self.suivi.fenetre(audio)
+        return a.nom, a.provisoire, a.echo
+
+    def _zones(self, audio):
+        """Les tranches du segment, ou `None` si l'on ne sait pas découper."""
+        moteur = self.moteurs.get(mt.CHEVAUCHEMENT)
+        if moteur is None:
+            return None
+        try:
+            return moteur.decouper(audio, lissage_s=self._lissage_zones)
+        except Exception as e:                                # noqa: BLE001
+            self.journal.debug("👥 découpe du segment : %s", e)
+            return None
+
+    @property
+    def _lissage_zones(self) -> float:
+        return max(0.0, bg._decimal(self.cfg, "overlap_smoothing_s", 0.15))
+
+    def _qui_par_zones(self, audio):
+        """Le locuteur du segment, décidé sur les zones que le modèle isole.
+
+        **Chaque voix se nomme sur TOUT ce qu'elle a dit seule**, pas sur une
+        fenêtre d'une seconde prise au hasard dans la phrase. C'est le fond du
+        symptôme le plus visible de ce défaut : « le plus proche est Lucas à
+        0,10 » sur un segment parfaitement reconnaissable. L'empreinte n'était
+        pas mauvaise, elle était COURTE — et une empreinte courte n'est pas
+        fausse, elle est instable, ce qui est pire.
+
+        Les zones mêlées ne nomment personne : deux voix superposées ne se
+        détricotent pas, et toute attribution y serait un pari.
+
+        Rend `None` quand la découpe n'apprend rien — l'appelant retombe alors
+        sur la fenêtre unique.
+        """
+        zones = self._zones(audio)
+        emp = self.moteurs.get(mt.EMPREINTE)
+        if not zones or emp is None:
+            return None
+        import numpy as np
+        exclusives: dict = {}
+        for z in zones:
+            if len(z.locuteurs) != 1:
+                continue
+            local = next(iter(z.locuteurs))
+            a = int(z.debut_s * mt.SR)
+            b = min(len(audio), int(z.fin_s * mt.SR))
+            if b > a:
+                exclusives.setdefault(local, []).append(audio[a:b])
+        if not exclusives:
+            # DES ZONES, MAIS PAS UNE SECONDE DE VOIX SEULE : tout le segment
+            # est mêlé. Retomber sur la fenêtre unique reviendrait à attribuer
+            # au hasard exactement le cas qu'on voulait écarter — on rend donc
+            # « quelqu'un qu'on ne sait pas nommer », et la politique des
+            # inconnus s'applique.
+            self.journal.info("👥 tout le segment porte plusieurs voix — "
+                              "inattribuable")
+            return None, True, False
+        pendant_tts = self.lecteur is not None and self.lecteur.parle
+        voisins = []
+        for local, morceaux in exclusives.items():
+            bout = np.concatenate(morceaux)
+            secondes = len(bout) / mt.SR
+            if secondes < emp_minimum():
+                # Trop peu de parole SEULE pour tirer une empreinte stable. On
+                # ne devine pas : cette voix reste anonyme et ne pèse que par
+                # sa durée.
+                voisins.append(di.Voisin(local=local, secondes=secondes))
+                continue
+            v = self.suivi.nommer(emp.empreinte(bout), pendant_tts=pendant_tts)
+            v.local, v.secondes = local, secondes
+            voisins.append(v)
+        voisins.sort(key=lambda v: v.secondes, reverse=True)
+        chef = voisins[0]
+        total = sum(v.secondes for v in voisins)
+        if len(voisins) > 1:
+            part = chef.secondes / total if total else 0.0
+            if part < self.suivi.confiance_minimale:
+                # PLUSIEURS VOIX SE PARTAGENT LA PHRASE, à parts trop égales
+                # pour trancher. Lui coller un nom donnerait à l'une les droits
+                # de l'autre — on ne l'attribue à personne.
+                self.journal.info("👥 %d voix se partagent la phrase (la plus "
+                                  "présente n'a que %.0f %%) — on n'attribue "
+                                  "pas", len(voisins), part * 100)
+                return None, False, False
+            self.journal.info("👥 %d voix dans la phrase — elle va à la plus "
+                              "présente (%.0f %% du temps de parole)",
+                              len(voisins), part * 100)
+        if chef.doute:
+            # ON A MESURÉ, ET ÇA NE TRANCHE PAS. Le nom que porte `chef` dit
+            # qui était devant, pas qui parle — s'en servir donnerait à l'un
+            # les droits de l'autre. On rend « quelqu'un qu'on ne sait pas
+            # nommer », et la politique des inconnus s'applique.
+            self.journal.info("🗣 %s — rien n'est attribué",
+                              chef.motif or "voix indistincte")
+            return None, True, False
+        if chef.motif:
+            # Départagé, mais pas d'un écart franc : on le DIT, sinon une
+            # attribution par continuité se lit comme une reconnaissance.
+            self.journal.info("🗣 %s", chef.motif)
+        if chef.nom == di.ASSISTANT:
+            return None, False, True
+        return chef.nom, chef.nom is None, False
+
+    # ==================================================================
+    # Parler
+    # ==================================================================
+    def dire(self, phrases) -> str:
+        """Prononce. Rend le motif d'arrêt, ou "".
+
+        Sans synthèse, on ne fait pas semblant : on rend un motif, et
+        l'appelant sait qu'il doit se contenter de l'écran.
+        """
+        synthese = self.moteurs.get(mt.SYNTHESE)
+        if synthese is None or self.lecteur is None:
+            return "aucune synthèse n'est chargée"
+        # UNE SEULE VOIX À LA FOIS, ET C'EST UNE GARANTIE, pas une politesse.
+        #
+        # Constaté en séance : une phrase de l'utilisateur s'est fermée trop
+        # tôt, la moitié est partie au modèle, le reste a formé un second tour
+        # — et les DEUX réponses sont revenues. Elles ont été lues EN MÊME
+        # TEMPS, l'une par-dessus l'autre. Le micro a entendu deux voix
+        # superposées, ce qui est exactement le signal du barge-in : il a
+        # coupé, et l'assistant s'est interrompu lui-même.
+        #
+        # Rien de tout cela ne se répare en aval. Deux lectures simultanées
+        # sont inaudibles, et le détecteur de superposition a raison de les
+        # signaler : il ne peut pas savoir qu'elles viennent toutes deux de
+        # nous. On les rend donc IMPOSSIBLES, ici, où l'on parle.
+        #
+        # Le second appelant ATTEND son tour plutôt que d'être refusé : sa
+        # réponse est légitime, elle a seulement à se placer après. Et le
+        # barge-in continue de fonctionner — il agit sur la lecture EN COURS,
+        # pas sur ce verrou.
+        with self._verrou_parole:
+            return self._dire_seul(synthese, phrases)
+
+    def _retenir_ce_qu_on_dit(self, morceaux):
+        """Tient `_dernier_assistant` À JOUR PENDANT qu'on parle.
+
+        C'est le filet par le texte qui en dépend (`_est_notre_texte`) : quand
+        la transcription rend, mot pour mot, ce que la synthèse est en train de
+        lire, aucune mesure acoustique n'a besoin d'entrer en jeu.
+
+        Il se remplissait d'un coup, avant de parler — ce qui n'était possible
+        qu'en connaissant la réponse entière. Sur un flux qui s'écrit encore,
+        il n'y a rien à connaître d'avance : on retient ce qui PASSE, au moment
+        où ça passe, et le filet est armé pile quand il sert.
+        """
+        for m in morceaux:
+            self._dernier_assistant = f"{self._dernier_assistant} {m}"[-400:]
+            yield m
+
+    def _dire_seul(self, synthese, phrases) -> str:
+        """Le corps de `dire`, sous le verrou de parole. Ne s'appelle pas seul."""
+        # ON DÉCOUPE ICI, ET C'EST CE QUI REND LA SYNTHÈSE ANTICIPÉE POSSIBLE.
+        #
+        # `Pipeline` synthétise deux morceaux d'avance pendant qu'il lit le
+        # précédent — c'est tout son objet. Encore faut-il lui donner plusieurs
+        # morceaux : avec UN SEUL, il n'anticipe rien, on attend que la réponse
+        # entière soit synthétisée avant d'entendre le premier mot, et elle se
+        # lit ensuite d'un trait, sans la pause qui sépare deux phrases.
+        #
+        # Mesuré en séance : « Compris : … » suivi d'une longue phrase, un long
+        # silence, puis tout lu d'une traite. Les appelants passaient la réponse
+        # en un bloc — `dire([texte])` — parce que l'orchestrateur recolle les
+        # phrases du connecteur avec des retours à la ligne. Ces retours à la
+        # ligne SONT les frontières de phrases, déjà trouvées ; il ne restait
+        # qu'à ne pas les perdre.
+        #
+        # Le découpage est ici plutôt que chez chaque appelant : la phrase
+        # d'accueil, les messages du panneau et les réponses du modèle y ont
+        # tous droit, et aucun n'a à s'en souvenir.
+        #
+        # PUIS ON RÉÉQUILIBRE, et sans cela le découpage ne fait que DÉPLACER
+        # le silence : « Compris : » se lit en une seconde pendant que la
+        # longue phrase suivante en demande trois à synthétiser. Voir
+        # `fp.equilibrer` — un morceau trop court DEVANT ce qu'il doit couvrir
+        # absorbe son suivant.
+        #
+        # ET RIEN N'EST MATÉRIALISÉ : `phrases` peut être un flux qui s'écrit
+        # encore. `Pipeline` consomme cet itérable depuis son fil d'atelier, ce
+        # qui permet de commencer à lire pendant que le modèle écrit la suite.
+        # En faire une liste ici attendrait la fin du flux avant le premier
+        # mot — c'est-à-dire tout le contraire.
+        textes = fp.equilibrer(
+            (m for t in phrases for m in fp.phrases(t)),
+            part=_decimal(self.cfg, "tts_equilibre", 0.34))
+        textes = self._retenir_ce_qu_on_dit(textes)
+        pipeline = Pipeline(synthetiser=synthese.prononcer,
+                            jouer=self.lecteur.jouer,
+                            interruption=self.interruption,
+                            # ON NE SE TAIT JAMAIS PLUS LONGTEMPS QU'UN TOUR
+                            # DE PAROLE. Pas un réglage de plus : c'est
+                            # `segment_max_ms`, qu'on connaît déjà. Voir
+                            # `Pipeline._attendre_la_reprise` — la borne existe
+                            # pour qu'une pause qu'on oublie de lever coûte un
+                            # blanc, et non l'application entière.
+                            pause_max_s=_entier(self.cfg, "segment_max_ms",
+                                                30000) / 1000.0,
+                            # **On ne branche RIEN sur le micro ici.** Le
+                            # crochet de `Pipeline` sert à ARMER une
+                            # surveillance ; chez nous elle est permanente,
+                            # puisque le barge-in reçoit toutes les trames.
+                            # J'y ai câblé `couper_micro`, puis son inverse :
+                            # les deux fois le micro s'est retrouvé fermé d'un
+                            # côté de la phrase, et l'on ne coupe pas la parole
+                            # à quelqu'un qui ne vous entend pas.
+                            journal=self.journal)
+        self._pipeline = pipeline
+        # ON ÉCOUTE PENDANT QU'ON PARLE, dès qu'on ne se connaît pas encore
+        # SOUS CETTE VOIX-LÀ. C'était réservé à la phrase d'accueil ; or
+        # l'empreinte dépend du moteur ET de la voix choisie, et basculer de
+        # Kokoro à Piper en cours de session laissait l'assistant comparé à un
+        # timbre qui n'est plus le sien — donc pris pour un inconnu, donc
+        # capable de se couper lui-même.
+        #
+        # Quand l'assistant parle et qu'on entend une voix qui n'est dans aucun
+        # carnet, c'est la sienne : c'est la seule qui puisse être là à cet
+        # instant. Le garde est le même que pour l'accueil — on n'apprend PAS
+        # d'une parole coupée, sans quoi on prendrait la voix de celui qui a
+        # coupé pour celle de l'assistant, et l'on ne le laisserait plus jamais
+        # interrompre.
+        apprendre = self.echo.reference is None
+        entendu: list = []
+        retirer = self.observer(entendu.append) if apprendre else None
+        try:
+            motif = pipeline.dire(textes)
+        finally:
+            self._pipeline = None
+            if retirer is not None:
+                retirer()
+        if apprendre:
+            # Rien capté — casque, micro coupé, pièce sourde — n'est pas un
+            # échec : sans écho entendu, il n'y a rien à filtrer.
+            dit = self._apprendre_de_ce_qu_on_entend(entendu, motif)
+            if dit and entendu:
+                self.journal.info("🔊 voix de l'assistant non apprise : %s", dit)
+        return motif
+
+    def annoncer(self, phrase: str = "") -> str:
+        """DIT À VOIX HAUTE que cette voix est une voix de synthèse.
+
+        Ce n'est pas une politesse d'accueil, c'est une déclaration. Sur un
+        poste de soin, quelqu'un entre, entend une phrase et répond — il a le
+        droit de savoir, avant de parler, qu'il s'adresse à un programme et que
+        le micro est ouvert. Le dire une fois, au moment où la session s'ouvre,
+        est le seul instant où tout le monde est là pour l'entendre.
+
+        Elle sert une seconde fois, techniquement : c'est le premier passage de
+        la synthèse par le haut-parleur, donc l'occasion pour le micro
+        d'entendre la voix de l'assistant telle qu'elle lui revient.
+
+        Rend "" quand elle a été prononcée en entier, sinon le motif —
+        « aucune synthèse », ou la coupure si quelqu'un l'a interrompue. Se
+        laisser couper est voulu : une annonce qu'on ne peut pas interrompre
+        est un message, pas une parole.
+        """
+        if _coche(self.cfg, "tts_silent", False):
+            # « Répondre à l'écran seulement » : on se tait, et l'appelant écrit
+            # l'annonce dans le fil. La parler quand même ferait mentir la case.
+            return "la synthèse est réglée en silence"
+        # ON ÉCOUTE PENDANT QU'ON PARLE, et c'est tout l'intérêt de cette
+        # phrase-là. L'empreinte de l'assistant était prise sur le signal PROPRE
+        # de la synthèse — un pis-aller documenté comme tel — alors que le micro
+        # entendra ce signal APRÈS le haut-parleur, la pièce et sa propre chaîne
+        # de capture. Les deux ne se ressemblent pas assez : l'assistant ne se
+        # reconnaissait pas, se prenait pour un inconnu, et se coupait la parole
+        # à lui-même dès sa première phrase.
+        #
+        # Ici, on capte ce qui revient VRAIMENT, et l'on en tire la référence.
+        # `dire()` écoute désormais de lui-même quand il ne se connaît pas sous
+        # la voix courante — l'accueil n'a donc plus rien de particulier à
+        # faire, et le doubler prendrait deux fois la même empreinte.
+        return self.dire([phrase or PHRASE_ACCUEIL])
+
+    def _apprendre_de_ce_qu_on_entend(self, trames: list, motif: str) -> str:
+        """La voix de l'assistant TELLE QUE LE MICRO L'ENTEND. Rend un motif.
+
+        On refuse d'apprendre sur une annonce COUPÉE : ce qu'on aurait capté
+        serait pour moitié la voix de celui qui a coupé, et la référence
+        d'écho servirait ensuite à prendre cette personne pour l'assistant —
+        c'est-à-dire à ne plus jamais la laisser interrompre.
+        """
+        if motif:
+            return "annonce interrompue — rien n'est appris"
+        emp = self.moteurs.get(mt.EMPREINTE)
+        if emp is None or not trames:
+            return "aucune empreinte à tirer"
+        import numpy as np
+        audio = np.concatenate([np.asarray(t, dtype="float32").reshape(-1)
+                                for t in trames])
+        if len(audio) < mt.SR // 2:
+            return "trop court pour une empreinte"
+        # `poser_reference` prend l'AUDIO et calcule l'empreinte lui-même : lui
+        # passer un vecteur ferait empreinte d'une empreinte, et rendrait des
+        # similarités qu'on croirait mesurées.
+        if not self.echo.poser_reference(audio):
+            return "le modèle n'a pas su tirer d'empreinte"
+        self.assistant_entendu = list(self.echo.reference or [])
+        self.journal.info("🔊 la voix de l'assistant est apprise DEPUIS LE "
+                          "MICRO (%.1f s) — l'empreinte prise sur le signal "
+                          "propre de la synthèse ne lui ressemblait pas assez",
+                          len(audio) / mt.SR)
+        return ""
+
+    def apprendre_ma_voix(self, forcer: bool = False) -> bool:
+        """Fait dire une phrase à la synthèse pour en tirer l'empreinte.
+
+        **Le pis-aller**, et il faut le dire : cette empreinte est prise sur le
+        signal PROPRE de la synthèse, alors que le micro entendra ce même
+        signal après le haut-parleur, la pièce et le micro. Les deux
+        empreintes ne se ressemblent pas assez, et l'assistant ne se reconnaît
+        pas — il se coupe la parole tout seul.
+
+        La bonne référence est celle du CARNET, enregistrée depuis ce qu'on a
+        vraiment ENTENDU. On ne réapprend donc que s'il n'y en a pas.
+        """
+        if self.echo.reference is not None and not forcer:
+            return True
+        synthese = self.moteurs.get(mt.SYNTHESE)
+        if synthese is None or self.moteurs.get(mt.EMPREINTE) is None:
+            return False
+        audio = synthese.prononcer(
+            "Voici ma voix, pour que je ne me coupe pas moi-même la parole.")
+        return False if audio is None else self.echo.poser_reference(audio)
+
+
+class _EcouteSourde(mt.Ecoute):
+    """Rien n'est jamais de la parole. Sert quand aucune VAD n'est chargée :
+    l'`Ecouteur` se construit quand même, et le reste de la chaîne aussi."""
+
+    nom = "sourde"
+
+    def probabilite(self, trame) -> float:
+        return 0.0
+
+
+__all__ = ["Chaine", "Phrase", "PHRASE_ACCUEIL"]

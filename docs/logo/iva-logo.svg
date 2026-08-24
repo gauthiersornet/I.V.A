@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="t d">
+  <title id="t">I.V.A. — Intelligence Vocale Agentique</title>
+  <desc id="d">Un petit robot aux yeux fermés, chantant, entouré d'ondes sonores.</desc>
+
+  <defs>
+    <linearGradient id="visage" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFF6EA"/>
+      <stop offset="1" stop-color="#FFD8AE"/>
+    </linearGradient>
+    <linearGradient id="corps" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8FA8C8"/>
+      <stop offset="1" stop-color="#6B85A8"/>
+    </linearGradient>
+    <radialGradient id="lueur" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#FFC98A" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#FFC98A" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- La lueur : c'est elle qui rend la scène chaleureuse plutôt que technique -->
+  <circle cx="128" cy="132" r="96" fill="url(#lueur)"/>
+
+  <!-- Les ondes : elles PARTENT de la bouche, pas du bord. Un chant vient de
+       quelqu'un ; des arcs centrés sur le cadre ne diraient que « audio ». -->
+  <g fill="none" stroke="#E8944F" stroke-linecap="round" stroke-width="7">
+    <path d="M62 132 a34 34 0 0 1 0 34"  opacity="0.85" transform="rotate(15 62 149)"/>
+    <path d="M44 122 a52 52 0 0 1 0 54"  opacity="0.5"  transform="rotate(15 44 149)"/>
+    <path d="M26 112 a70 70 0 0 1 0 74"  opacity="0.22" transform="rotate(15 26 149)"/>
+    <path d="M194 132 a34 34 0 0 0 0 34" opacity="0.85" transform="rotate(-15 194 149)"/>
+    <path d="M212 122 a52 52 0 0 0 0 54" opacity="0.5"  transform="rotate(-15 212 149)"/>
+    <path d="M230 112 a70 70 0 0 0 0 74" opacity="0.22" transform="rotate(-15 230 149)"/>
+  </g>
+
+  <!-- L'INCLINAISON EST LE COEUR DU DESSIN. Un robot droit est un appareil ;
+       une tête penchée est quelqu'un qui s'abandonne à ce qu'il chante. -->
+  <g transform="rotate(-7 128 140)">
+
+    <!-- L'antenne, terminée par un coeur et non par une bille -->
+    <path d="M128 62 L128 44" stroke="#4A4160" stroke-width="7" stroke-linecap="round"/>
+    <path d="M128 26 c-7-10-22-6-22 5 0 9 12 15 22 24 10-9 22-15 22-24 0-11-15-15-22-5z"
+          fill="#F2705C"/>
+
+    <!-- Le col -->
+    <rect x="112" y="196" width="32" height="16" rx="7" fill="url(#corps)"/>
+    <rect x="86" y="206" width="84" height="30" rx="15" fill="url(#corps)"/>
+
+    <!-- La tête -->
+    <rect x="52" y="62" width="152" height="140" rx="46" fill="url(#visage)"
+          stroke="#4A4160" stroke-width="7"/>
+
+    <!-- Les oreilles -->
+    <rect x="34" y="112" width="18" height="42" rx="9" fill="url(#corps)"
+          stroke="#4A4160" stroke-width="6"/>
+    <rect x="204" y="112" width="18" height="42" rx="9" fill="url(#corps)"
+          stroke="#4A4160" stroke-width="6"/>
+
+    <!-- Les joues, sous les yeux : c'est ce petit rose qui fait basculer du
+         « sympathique » vers l'« attachant » -->
+    <ellipse cx="86" cy="146" rx="15" ry="10" fill="#F2705C" opacity="0.3"/>
+    <ellipse cx="170" cy="146" rx="15" ry="10" fill="#F2705C" opacity="0.3"/>
+
+    <!-- LES YEUX SONT FERMÉS, en arcs vers le haut. Des yeux ouverts
+         regardent l'utilisateur — ils observent. Des yeux fermés qui sourient
+         sont tournés vers l'intérieur : le robot est heureux, pas attentif. -->
+    <g fill="none" stroke="#4A4160" stroke-width="8" stroke-linecap="round">
+      <path d="M74 128 q14-16 28 0"/>
+      <path d="M154 128 q14-16 28 0"/>
+    </g>
+
+    <!-- La bouche : un ovale ouvert, la voyelle tenue d'une note -->
+    <ellipse cx="128" cy="166" rx="17" ry="21" fill="#4A4160"/>
+    <ellipse cx="128" cy="176" rx="11" ry="10" fill="#F2705C" opacity="0.75"/>
+  </g>
+
+  <!-- La note qui s'échappe -->
+  <g transform="translate(186 44) rotate(12)" fill="#E8944F">
+    <ellipse cx="0" cy="26" rx="10" ry="7.5" transform="rotate(-20)"/>
+    <path d="M8 24 L8 -6 L26 -12 L26 -2 L14 2 L14 24 z"/>
+  </g>
+</svg>

@@ -1,0 +1,15 @@
+{
+  "id": "factice",
+  "nom": "Cerveau factice",
+  "version": "1.0.0",
+  "type": "ai",
+  "description": "Celui qu'exige l'étape 4 du § 17 : un connecteur sans réseau, dont la boucle se prouve au banc.",
+  "droits": [
+    {"cle": "executer", "libelle": "Exécuter une commande",
+     "genre": "texte", "risque": "execution",
+     "aide": "Un outil INTERNE du SDK : son résultat entre dans le modèle sans passer par le sas."},
+    {"cle": "lire_fichier", "libelle": "Lire un fichier",
+     "genre": "texte", "risque": "lecture",
+     "aide": "Idem — hors sas. Réglable, refusable, et l'onglet le dit."}
+  ]
+}

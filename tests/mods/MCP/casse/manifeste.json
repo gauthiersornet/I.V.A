@@ -1,0 +1,10 @@
+{
+  "id": "casse",
+  "nom": "Celui qui lève à la construction",
+  "version": "1.0.0",
+  "type": "mcp",
+  "description": "Il tombe SEUL : aucune exception ne doit remonter jusqu'à la session.",
+  "droits": [
+    {"cle": "tomber", "libelle": "Tomber", "genre": "aucun", "risque": "lecture"}
+  ]
+}

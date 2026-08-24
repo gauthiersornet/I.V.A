@@ -1,0 +1,39 @@
+{
+  "id": "courriel",
+  "nom": "Courriel",
+  "version": "1.0.0",
+  "type": "mcp",
+  "description": "Lire et envoyer du courriel — IMAP, POP3 ou Microsoft Graph. Aucun message n'est jamais supprimé ni déplacé : l'agent lit et écrit, il n'élague pas.",
+  "corps_minimum": "2.0",
+  "droits": [
+    {"cle": "lire_courriel", "libelle": "Lire ta boîte", "genre": "texte", "risque": "lecture",
+     "aide": "Le modèle voit les expéditeurs, les objets et le corps des messages que tu lui laisses relever. Tout passe par le sas, comme le presse-papier."},
+    {"cle": "envoyer_courriel", "libelle": "Envoyer un courriel EN TON NOM", "genre": "aucun", "risque": "reseau",
+     "aide": "Le geste le plus lourd de conséquence de toute l'application : un courriel parti ne se rattrape pas, et il porte TON adresse. Le destinataire, l'objet et le texte te sont montrés en entier avant. Ce droit ne se donne jamais en blanc-seing."}
+  ],
+  "config": [
+    {"cle": "transport", "type": "choix", "libelle": "Comment on atteint la boîte",
+     "defaut": "imap", "options": ["imap", "pop3", "graph"], "regime": "vif",
+     "aide": "imap — lecture complète, plusieurs dossiers · pop3 — les derniers messages seulement, sans référence stable · graph — l'API Microsoft, sur un jeton d'accès plutôt qu'un mot de passe."},
+    {"cle": "adresse", "type": "texte", "libelle": "Ton adresse (et identifiant)",
+     "defaut": "", "regime": "vif",
+     "aide": "Elle sert à se connecter ET figure comme expéditeur des envois."},
+    {"cle": "serveur_lecture", "type": "texte", "libelle": "Serveur de lecture (IMAP / POP3)",
+     "defaut": "", "regime": "vif",
+     "aide": "imap.exemple.fr — inutile en transport « graph »."},
+    {"cle": "port_lecture", "type": "entier", "libelle": "Port de lecture",
+     "defaut": 993, "regime": "vif", "avance": true,
+     "aide": "993 en IMAP sur TLS, 995 en POP3 sur TLS."},
+    {"cle": "dossier", "type": "texte", "libelle": "Dossier à relever (IMAP)",
+     "defaut": "INBOX", "regime": "vif", "avance": true},
+    {"cle": "serveur_envoi", "type": "texte", "libelle": "Serveur d'envoi (SMTP)",
+     "defaut": "", "regime": "vif",
+     "aide": "Déclaré même en POP3 : aucun des deux protocoles ne fait le travail entier. Inutile en transport « graph »."},
+    {"cle": "port_envoi", "type": "entier", "libelle": "Port d'envoi",
+     "defaut": 587, "regime": "vif", "avance": true,
+     "aide": "587 avec STARTTLS, 465 en TLS direct — le port décide, et c'est le seul indice fiable."},
+    {"cle": "borne_recents", "type": "entier", "libelle": "Messages relevés au maximum",
+     "defaut": 10, "regime": "vif",
+     "aide": "Au-delà, ce n'est plus une consultation : le sas te ferait trancher sur des dizaines d'aperçus d'affilée, et l'on finit par répondre sans lire."}
+  ]
+}

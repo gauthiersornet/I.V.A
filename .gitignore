@@ -1,0 +1,96 @@
+# ============================================================================
+# CE QUI NE DOIT JAMAIS PARTIR
+# ============================================================================
+# Ce fichier n'est pas une commodité : c'est la seule barrière matérielle entre
+# un `git add -A` distrait et la publication de secrets ou de données client.
+# Chaque entrée porte donc son motif — une règle dont on a oublié la raison
+# finit par être retirée « parce qu'elle gênait ».
+
+# --- SECRETS ---------------------------------------------------------------
+# Un coffre KeePass ET son fichier-clé côte à côte : les deux moitiés du même
+# secret. Publier l'un sans l'autre serait déjà imprudent ; les deux ensemble
+# annulent le chiffrement.
+coffre.kdbx
+coffre.kdbx.bak*
+coffre.clé
+coffre.cle
+*.kdbx
+*.key
+
+# --- CONFIGURATION VIVANTE -------------------------------------------------
+# Elle porte le compte réel, le profil du poste et les chemins locaux. On
+# publie l'EXEMPLE, jamais l'exemplaire qui tourne.
+config.json
+config.json.bak
+voice_agent.config.json
+voice_agent.config.json.bak*
+micro_llm.json
+!*.example.json
+!voice_agent.config.example.json
+
+# --- PROFILS NAVIGATEUR ----------------------------------------------------
+# Ils portent les cookies de session M365, les jetons OAuth, et la SiteList
+# d'entreprise du client — c'est-à-dire la cartographie de son intranet.
+profils_navigateur/
+edge_profile_*/
+
+# --- DONNÉES D'EXÉCUTION ET TRAVAUX --------------------------------------
+# `agent_workspace/` contient les transcriptions de séances réelles : des
+# processus métier client, mot pour mot.
+agent_workspace/
+workspace/
+browser_files/
+copilot_files/
+.playwright-mcp/
+memory/
+mes_voix/
+voices/
+
+# --- POIDS DE MODÈLES ------------------------------------------------------
+# Des gigaoctets, et rien qui nous appartienne : ils se retéléchargent.
+# Le README, lui, PART : sans lui, un dépôt fraîchement cloné ne dit nulle part
+# où retrouver ce qu'on vient d'exclure.
+models/*
+!models/README.md
+
+# --- ENVIRONNEMENTS PYTHON -------------------------------------------------
+# Un venv n'est pas portable : son `pyvenv.cfg` grave le chemin ET le nom
+# d'utilisateur du poste où il a été créé.
+venv/
+venv*/
+__pycache__/
+*.py[cod]
+
+# --- AUDIO ET CAPTURES -----------------------------------------------------
+# Des enregistrements de voix réelles sont des données personnelles au sens du
+# RGPD, y compris la sienne.
+*.wav
+*.mp3
+*.png
+*.jpg
+!tests/fixtures/**
+
+# --- NOTES DE TRAVAIL ------------------------------------------------------
+# Journal de reprise de séance : où l'on en était, ce qui bloquait, ce qui a
+# été mesuré. Utile à qui écrit le code, trompeur pour qui le découvre — ce
+# sont des notes datées, pas une documentation. Ce qui doit être lu de
+# l'extérieur est dans README.md et docs/.
+REPRISE.md
+
+# --- L'ANCIENNE BASE -------------------------------------------------------
+# Les versions 1 et 2, gardées EN LOCAL pour ne rien perdre — pas publiées.
+# Elles représentaient plus de la moitié des fichiers du dépôt, et un visiteur
+# qui tombe d'abord sur du code mort ne trouve pas celui qui tourne. Ce qui est
+# vivant est dans `core/`, `AIConnector/`, `MCP/` et `tests/etape*`.
+archive/
+
+# --- CODE TIERS ------------------------------------------------------------
+# Vendu avec le dépôt, il porterait notre en-tête de licence sans nous
+# appartenir.
+deepseek-harness-master/
+
+# --- DIVERS ----------------------------------------------------------------
+.claude/settings.local.json*
+*.log
+*.bak
+*.bak-*

@@ -1,0 +1,101 @@
+# ============================================================================
+# I.V.A. — LE CORPS (core/) — dépendances
+#
+#   Installation :  pip install -r core/requirements.txt
+#   Lancement    :  python -m core.ui.fenetre
+#
+# Ce fichier ne couvre QUE le corps. Les mods (AIConnector/, MCP/, outils/)
+# déclarent leurs propres dépendances dans leur manifeste.json et sont
+# VÉRIFIÉES, jamais installées en silence (registre.py) :
+#   claude   → claude_agent_sdk      (pip install claude-agent-sdk)
+#   copilot  → playwright            (puis : playwright install msedge)
+#   local    → llama_cpp             (pip install llama-cpp-python)
+#
+# Tout ici est importé PARESSEUSEMENT : sans une seule de ces briques, le corps
+# démarre et reste utilisable — on parle, on copie, on embarque, on relit, on
+# protège. Ce qui manque grise le moteur concerné, rien de plus.
+#
+# Les versions plancher sont celles du poste de référence (Python 3.12).
+# ============================================================================
+
+# --- Base numérique ---------------------------------------------------------
+numpy>=1.24.0               # partout : audio, empreintes, ré-échantillonnage
+
+# --- Audio temps réel -------------------------------------------------------
+sounddevice>=0.4.6          # entrée micro + sortie haut-parleur (voix/micro.py,
+                            # voix/lecteur.py, peripheriques.py)
+
+# --- Cœur ML ----------------------------------------------------------------
+torch>=2.1.0
+transformers<5              # tokenizer du turn-detector. 5.x a supprimé
+                            # isin_mps_friendly → casse XTTS et Kokoro.
+
+# --- STT : Whisper ----------------------------------------------------------
+faster-whisper>=1.0.0       # voix/moteurs/transcription.py (modèles « turbo »)
+
+# --- VAD + fin de tour sémantique -------------------------------------------
+silero-vad>=5.1             # voix/moteurs/ecoute.py
+onnxruntime>=1.20.0         # voix/moteurs/fin_de_tour.py (models/run-detector)
+
+# --- Vérification du locuteur / barge-in ------------------------------------
+pyannote.audio>=3.1.0       # voix/moteurs/empreinte.py (embeddings wespeaker)
+
+# --- TTS — au moins UN des trois, les autres se grisent proprement ----------
+kokoro>=0.9.0               # meilleure qualité CPU, voix ff_siwis (défaut)
+coqui-tts>=0.24.0           # MPL-2.0. XTTS : clonage de voix, GPU recommandé.
+                            # ⚠ les POIDS xtts_v2 sont sous licence NON
+                            # COMMERCIALE (Coqui Public Model License) — le
+                            # code est libre, le modèle ne l'est pas.
+
+# ============================================================================
+# ⚠ COMPOSANTS SOUS GPL-3.0 — À INSTALLER SÉPARÉMENT
+# ============================================================================
+# Ces deux-là ne sont PAS dans la liste ci-dessus, et ce n'est pas un oubli.
+#
+# I.V.A. est distribué sous Business Source License (voir LICENSE), qui
+# réserve l'usage commercial. La GPL-3.0 impose ses obligations À LA
+# DISTRIBUTION, pas à l'usage : tant que c'est l'utilisateur qui installe ces
+# paquets sur son poste, rien ne se propage et les deux licences coexistent.
+#
+# Le jour où un installeur clé en main les EMBARQUE, l'ensemble devient une
+# œuvre dérivée sous GPL-3.0 — et la réservation commerciale tombe. Les laisser
+# dans la liste principale rendait cet accident silencieux : `pip install -r`
+# tirait du GPL sans que personne le sache.
+#
+#   pip install espeakng-loader piper-tts
+#
+# espeakng-loader  GPL-3.0-or-later — livre `espeak-ng.dll`. NÉCESSAIRE au G2P
+#                  FRANÇAIS de Kokoro : sans lui, la voix par défaut ne
+#                  prononce pas le français. C'est la contrainte à lever avant
+#                  toute livraison commerciale (voir THIRD-PARTY-NOTICES.md).
+# piper-tts        GPL-3.0-or-later — voix légère CPU (models/piper/*.onnx).
+#                  Purement optionnel : le moteur se grise proprement.
+
+# --- Interface (ui/) --------------------------------------------------------
+# tkinter est fourni avec Python (installeur Windows : cocher « tcl/tk »).
+Pillow>=10.0.0              # capture d'écran, éditeur d'image, caviardage
+
+# Note : librosa, soundfile, scipy, torchaudio ne sont importés nulle part dans
+# core/ — ils arrivent quand même comme dépendances de pyannote.audio et de
+# coqui-tts. Inutile de les épingler ici.
+
+# ============================================================================
+# MODS — hors corps. Rien ici n'est nécessaire au démarrage : un mod dont la
+# dépendance manque est GRISÉ avec son motif, le corps tourne sans lui.
+# Décommente ce dont tu te sers.
+# ============================================================================
+
+# --- copilot : Copilot M365 piloté dans une console Edge --------------------
+# Après l'install :  playwright install msedge
+playwright>=1.40.0          # AIConnector/copilot/console.py (sync_api, msedge)
+
+# --- claude : Claude par le Claude Agent SDK (forfait Max) ------------------
+# Prérequis : `claude login`, et ANTHROPIC_API_KEY non défini.
+# claude-agent-sdk>=0.1.0
+
+# --- local : GGUF servi par llama.cpp dans le processus ---------------------
+# La wheel par défaut est CPU. Pour CUDA, forcer la compilation :
+#   $env:CMAKE_ARGS="-DGGML_CUDA=on -DCMAKE_CUDA_ARCHITECTURES=120"
+#   pip install llama-cpp-python --no-binary llama-cpp-python --no-cache-dir
+# (120 = Blackwell RTX 50xx, 89 = Ada 40xx, 86 = Ampere 30xx)
+# llama-cpp-python>=0.3.0

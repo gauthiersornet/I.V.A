@@ -1,0 +1,10 @@
+{
+  "id": "muet",
+  "nom": "Celui qui refuse de démarrer",
+  "version": "1.0.0",
+  "type": "mcp",
+  "description": "demarrer() rend (False, motif) — ses outils ne doivent PAS entrer au catalogue.",
+  "droits": [
+    {"cle": "parler", "libelle": "Parler", "genre": "texte", "risque": "lecture"}
+  ]
+}
