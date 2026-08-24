@@ -157,12 +157,29 @@ class Mod(ct.ConnecteurIA):
          "droits": ["aller_sur_le_web"], "genre_retour": ct.AUCUN,
          "hors_sas": True, "origine": "navigation", "exige_apercu": True,
          "description": "Lire une page web."},
-        {"nom": "Task", "risque": ct.EXECUTION, "portee": ct.LOCALE,
+        # DEUX NOMS POUR LA MÊME DÉLÉGATION, et ce n'est pas une ceinture avec
+        # des bretelles. Le CLI a renommé cet outil `Task` → `Agent` (le SDK
+        # écrit « invokable via the Agent tool »), et la règle 1 du § 3.6
+        # REFUSE tout outil non déclaré — à juste titre, puisqu'un outil sans
+        # ligne dans l'onglet échapperait à tout réglage.
+        #
+        # Le renommage a donc rendu la délégation impossible, avec un motif
+        # qui accusait le modèle d'employer un outil inconnu là où c'est notre
+        # liste qui avait vieilli. Déclarer les deux fait que la version du CLI
+        # cesse de décider si l'on sait déléguer — et le jour où `Task`
+        # disparaît vraiment, il ne reste qu'une ligne morte, pas une panne.
+        {"nom": "Agent", "risque": ct.EXECUTION, "portee": ct.LOCALE,
          "droits": ["deleguer"], "genre_retour": ct.AUCUN, "hors_sas": True,
          "origine": "agent", "accord_humain": True, "memorisable": False,
          "exige_apercu": True,
          "description": "Confier un travail à un sous-agent, qui lancera ses "
                         "propres outils — chacun repassera par cette porte."},
+        {"nom": "Task", "risque": ct.EXECUTION, "portee": ct.LOCALE,
+         "droits": ["deleguer"], "genre_retour": ct.AUCUN, "hors_sas": True,
+         "origine": "agent", "accord_humain": True, "memorisable": False,
+         "exige_apercu": True,
+         "description": "L'ancien nom de « Agent ». Gardé pour les CLI qui "
+                        "l'emploient encore ; même droit, même porte."},
         {"nom": "TodoWrite", "risque": ct.LECTURE, "portee": ct.LOCALE,
          "droits": ["noter"], "genre_retour": ct.AUCUN, "hors_sas": True,
          "origine": "agent",

@@ -692,26 +692,54 @@ def _typer(champ: Champ, v):
                       f"l'ancienne valeur est gardée")
 
 
-def appliquer(config, aecrire: dict) -> list[str]:
+def changements(config, aecrire: dict) -> dict:
+    """Ce qui CHANGE vraiment — `{chemin: valeur}`, à lire AVANT d'écrire.
+
+    Nommé à part parce que deux endroits en ont besoin et qu'ils doivent voir
+    la même chose : `appliquer()` pour classer les régimes, et le corps pour
+    savoir quels mods prévenir. Le recalculer de son côté ferait diverger les
+    deux le jour où « changer » cessera de vouloir dire « différent ».
+    """
+    return {c: v for c, v in aecrire.items() if config.lire(c) != v}
+
+
+def appliquer(config, aecrire: dict, panneau: Optional[Panneau] = None
+              ) -> list[str]:
     """Écrit, et rend les régimes touchés — pour que l'écran DISE quoi relancer.
 
     Promettre à tort qu'un réglage s'applique en direct, c'est le laisser croire
     appliqué alors qu'il ne l'est pas (§ 11.2, invariant 3).
+
+    **LE RÉGIME D'UN MOD EST CELUI QU'IL DÉCLARE.** Tout ce qui ne commençait
+    pas par `core.` était compté « reconnexion », sans regarder le manifeste —
+    or les mods en déclarent un, `manifeste.py` le valide, et `_champ()` le
+    range dans le champ. Il était donc lu, vérifié, transporté… puis jeté au
+    seul endroit qui s'en servait. `ai.copilot.config.modele` et
+    `ai.claude.config.sonnerie` se déclarent `vif` et s'annonçaient comme
+    exigeant un rebranchement : l'écran réclamait un geste inutile, ce qui use
+    la confiance dans le message exactement autant qu'un message absent.
+
+    Sans `panneau`, on retombe sur l'ancien défaut par prudence : mieux vaut
+    réclamer une reconnexion superflue que promettre un effet qu'on n'a pas.
+    C'est aussi ce qui laisse les appels à deux arguments se comporter comme
+    avant.
     """
+    declares = ({c.chemin: c.regime for c in panneau.champs()}
+                if panneau is not None else {})
     touches = set()
-    for chemin, v in aecrire.items():
-        avant = config.lire(chemin)
-        if avant == v:
-            continue
+    for chemin, v in changements(config, aecrire).items():
         config.ecrire(chemin, v)
         if chemin.startswith("core."):
             touches.add(cf.regime(chemin.split(".", 1)[1]))
         else:
-            touches.add(cf.RECONNEXION)
+            # Les droits et les politiques ne sont pas des champs déclarés :
+            # ils ne figurent pas dans `champs()` et gardent donc le défaut
+            # prudent.
+            touches.add(declares.get(chemin) or cf.RECONNEXION)
     ordre = [cf.REDEMARRAGE, cf.RECONNEXION, cf.VIF]
     return [r for r in ordre if r in touches]
 
 
 __all__ = ["Panneau", "Bloc", "Champ", "Ligne", "construire", "collecter",
-           "appliquer", "injecter_valeur_courante",
+           "appliquer", "changements", "injecter_valeur_courante",
            "POSTE", "AGENTIQUE", "MODELE"]

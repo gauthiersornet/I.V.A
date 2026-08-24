@@ -102,6 +102,7 @@
       "libelle": "Modèle",
       "options": [
         "",
+        "claude-fable-5",
         "claude-opus-5",
         "claude-sonnet-5",
         "claude-haiku-4-5"
@@ -109,7 +110,7 @@
       "defaut": "",
       "attente": "(défaut du CLI)",
       "regime": "reconnexion",
-      "aide": "Vide = ce que le CLI choisit, ce qui suit les nouveaux modèles sans qu'on maintienne cette liste."
+      "aide": "Vide = ce que le CLI choisit, ce qui suit les nouveaux modèles sans qu'on maintienne cette liste. Fable 5 est le plus capable et le plus cher ; Opus 5 le bon défaut pour du travail agentique ; Haiku pour ce qui doit aller vite. Un modèle absent de la liste peut être imposé par le CLI lui-même."
     },
     {
       "cle": "effort",

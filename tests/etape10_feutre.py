@@ -374,6 +374,80 @@ cas("un genre sans outil rend SANS_OUTIL plutôt que le contenu : rendre "
 
 # ============================================================================
 print()
+print()
+print("— LES SORTIES DU FEUTRE RESTENT ATTEIGNABLES —")
+# ============================================================================
+# La zone de texte était empilée AVANT les boutons, avec `expand=True` : elle
+# réclamait toute la place, et « ✓ Envoyer caviardé » passait sous le bord de
+# l'écran. Mesuré : 684 px avec une consigne courte, 764 px avec une consigne
+# de trois lignes, pour un écran de 720. Trente-six pixels séparaient le cas
+# qui marche du cas qui ne marche pas.
+#
+# C'EST LE PIRE ÉCRAN OÙ PERDRE SES BOUTONS : on y montre un texte qu'on
+# s'apprête à envoyer, et le seul geste restant est la croix — donc renoncer.
+# L'écran demande une décision qu'il rend inatteignable, et l'on en conclut que
+# le feutre ne marche pas.
+try:
+    import tkinter as tk
+    _racine = tk.Tk()
+    _racine.withdraw()
+except Exception as _e:                                       # noqa: BLE001
+    print(f"  — aucun affichage disponible ({_e}) : section sans objet —")
+else:
+    from core.ui import feutre as _ft
+    from core.ui import theme as _th
+
+    _th.poser(_racine)
+    _ecran = int(_racine.winfo_screenheight())
+    # Une consigne de trois lignes : c'est elle qui faisait basculer.
+    _LONGUE = ("Ce compte rendu part vers un modèle distant. Passe le feutre "
+               "sur tout ce qui identifie une personne : nom, prénom, IPP, "
+               "IEP, date de naissance, adresse, téléphone, et toute mention "
+               "qui permettrait de remonter à quelqu'un. ") * 3
+
+    def _fen(consigne):
+        f = _ft.FenetreFeutre(_racine, "DUPONT Jean, IPP 0123456.\n" * 40,
+                              consigne=consigne)
+        f.update_idletasks()
+        return f
+
+    _f = _fen(_LONGUE)
+    _piles = list(_f.pack_slaves())
+    _barre = next((w for w in _piles
+                   if w.winfo_class() == "TFrame"
+                   and w.pack_info().get("side") == "bottom"), None)
+    cas("la barre des sorties est réservée en BAS — sinon elle est la première "
+        "rognée, et elle porte les deux seules décisions possibles",
+        _barre is not None,
+        detail=str([(w.winfo_class(), w.pack_info().get("side"))
+                    for w in _piles]))
+    if _barre is not None:
+        cas("… et elle est empilée AVANT la zone de texte : réserver après ne "
+            "réserve rien",
+            _piles.index(_barre) < _piles.index(_f.zone))
+    cas("une consigne de trois lignes ne fait plus déborder la fenêtre",
+        _f.winfo_reqheight() <= _ecran,
+        detail=f"{_f.winfo_reqheight()} px pour {_ecran} px")
+
+    # L'AIDE SE DEMANDE. Un paragraphe sous chaque case allongeait la fenêtre
+    # à proportion du nombre d'options — c'est cette hauteur qui poussait les
+    # boutons dehors. Le titre reste, l'explication vient au survol.
+    _opts = next((w for w in _piles if w.winfo_class() == "TFrame"
+                  and any(e.winfo_class() == "TCheckbutton"
+                          for e in w.winfo_children())), None)
+    if _opts is not None:
+        _classes = [e.winfo_class() for e in _opts.winfo_children()]
+        egal("chaque option n'occupe plus qu'UNE ligne : la case, sans son "
+             "paragraphe", sorted(set(_classes)), ["TCheckbutton"])
+        cas("… et l'aide n'est pas perdue, elle est liée au survol",
+            all("<Enter>" in e.bind() for e in _opts.winfo_children()),
+            detail=str([e.bind() for e in _opts.winfo_children()][:1]))
+    _f.destroy()
+    _racine.destroy()
+
+
+# ============================================================================
+print()
 if _echecs:
     print(f"✗ {len(_echecs)} critère(s) en échec :")
     for t in _echecs:

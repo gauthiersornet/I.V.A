@@ -119,6 +119,35 @@ def poser(racine: tk.Misc) -> ttk.Style:
     racine.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
     racine.option_add("*TCombobox*Listbox.font", EMOJI)
 
+    # ------------------------------------------------------------------
+    # LA MOLETTE NE RÈGLE PLUS RIEN AU PASSAGE — § interface
+    # ------------------------------------------------------------------
+    # Tk lie `<MouseWheel>` sur les CLASSES `TCombobox` et `TSpinbox` : le
+    # simple survol suffit alors à changer la valeur. Sur un panneau qu'on fait
+    # défiler, chaque liste déroulante rencontrée en chemin se dérègle — et le
+    # pire est que rien ne le signale : on découvre le moteur de synthèse ou le
+    # modèle changé bien plus tard, sans pouvoir relier la panne au geste.
+    #
+    # **ON NEUTRALISE, ON N'AVALE PAS.** Les étiquettes d'un widget sont lues
+    # dans l'ordre `widget → TCombobox → . → all`, et le défilement du panneau
+    # est posé par `bind_all`, donc sur `all` — EN DERNIER. Rendre « break »
+    # ici couperait la route avant lui : la molette deviendrait morte au survol
+    # de chaque liste, ce qui remplacerait une surprise par une paralysie.
+    # En ne rendant RIEN, l'événement poursuit jusqu'à `all` : la liste ignore
+    # la molette, le panneau défile comme si elle n'était pas là.
+    #
+    # La liaison est posée sur la CLASSE, pas sur chaque widget : les listes
+    # naissent à cinq endroits, et une sixième écrite demain serait sinon la
+    # seule à redevenir sensible — sans que personne y pense.
+    def _molette_ignoree(_e):
+        return None
+
+    for classe in ("TCombobox", "TSpinbox"):
+        racine.bind_class(classe, "<MouseWheel>", _molette_ignoree)
+        # X11 envoie la molette en boutons 4 et 5 plutôt qu'en `<MouseWheel>`.
+        racine.bind_class(classe, "<Button-4>", _molette_ignoree)
+        racine.bind_class(classe, "<Button-5>", _molette_ignoree)
+
     s.configure("TEntry", fieldbackground=BG_ALT, foreground=FG,
                 insertcolor=FG, bordercolor=BORDURE, lightcolor=BG_ALT,
                 darkcolor=BG_ALT)
@@ -163,6 +192,51 @@ def zone_texte(parent, **kw) -> tk.Text:
     return tk.Text(parent, **defauts)
 
 
-__all__ = ["poser", "zone_texte", "ETATS", "BG", "BG_ALT", "BG_SEL", "FG",
-           "FG_DIM", "ACCENT", "VERT", "ORANGE", "ROUGE", "BORDURE", "EMOJI",
-           "EMOJI_GRAS"]
+def infobulle(widget, texte: str, largeur: int = 0) -> None:
+    """Une infobulle sombre, au survol.
+
+    **Elle remplace le paragraphe d'aide, elle ne s'y ajoute pas.** Une aide
+    posée sous chaque case allonge la fenêtre à proportion du nombre d'options,
+    et c'est cette hauteur qui finit par pousser les boutons sous le bord de
+    l'écran. Le titre reste visible, l'explication se demande.
+
+    `largeur` en pixels enroule le texte : sans elle, une aide de trois lignes
+    fabrique une infobulle plus large que l'écran. Zéro = pas d'enroulement,
+    ce qui convient aux libellés courts d'une barre d'icônes.
+    """
+    boite = {}
+
+    def montrer(_e=None):
+        if boite.get("t") or not texte:
+            return
+        t = tk.Toplevel(widget)
+        t.overrideredirect(True)
+        t.attributes("-topmost", True)
+        tk.Label(t, text=texte, background=BG_SEL, foreground=FG,
+                 padx=8, pady=4, font=EMOJI, justify="left",
+                 wraplength=largeur or 0).pack()
+        # SOUS le widget quand on enroule : une aide de plusieurs lignes posée
+        # au-dessus sortirait par le haut de l'écran sur la première option.
+        t.update_idletasks()
+        x = widget.winfo_rootx()
+        y = (widget.winfo_rooty() + widget.winfo_height() + 4 if largeur
+             else widget.winfo_rooty() - 30)
+        t.geometry(f"+{x}+{max(0, y)}")
+        boite["t"] = t
+
+    def cacher(_e=None):
+        t = boite.pop("t", None)
+        if t is not None:
+            try:
+                t.destroy()
+            except Exception:                                 # noqa: BLE001
+                pass
+
+    widget.bind("<Enter>", montrer)
+    widget.bind("<Leave>", cacher)
+    widget.bind("<ButtonPress>", cacher)
+
+
+__all__ = ["poser", "zone_texte", "infobulle", "ETATS", "BG", "BG_ALT",
+           "BG_SEL", "FG", "FG_DIM", "ACCENT", "VERT", "ORANGE", "ROUGE",
+           "BORDURE", "EMOJI", "EMOJI_GRAS"]

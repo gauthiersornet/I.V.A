@@ -87,16 +87,33 @@ class FenetreImage(tk.Toplevel):
                               padding=(8, 0, 8, 4))
         self.aide.pack(fill="x")
 
-        self.toile = tk.Canvas(self, cursor="crosshair", highlightthickness=0,
-                               bg=th.BG)
-        self.toile.pack(padx=6, pady=(0, 6))
-
+        # ------------------------------------------------------------------
+        # LES SORTIES SE RÉSERVENT AVANT LA TOILE — § 2.3
+        # ------------------------------------------------------------------
+        # `pack` empile dans l'ordre des appels, et quand la fenêtre demande
+        # plus de hauteur que l'écran n'en offre, ce sont les DERNIERS empilés
+        # qui sont rognés. La toile venait avant : une image un peu haute, ou
+        # une mise à l'échelle Windows à 125 %, et les deux boutons passaient
+        # sous le bord de l'écran.
+        #
+        # C'est la pire forme de ce défaut. La fenêtre affiche une donnée qu'on
+        # s'apprête à envoyer, et le seul geste qui reste possible est la croix
+        # — c'est-à-dire renoncer. On ne peut plus ni valider ni refuser
+        # explicitement : l'écran demande une décision qu'il rend
+        # inatteignable.
+        #
+        # `side="bottom"` posé AVANT réserve la place : la toile prend ce qui
+        # reste, et les sorties existent quoi qu'il arrive.
         bas = ttk.Frame(self, padding=(6, 0, 6, 8))
-        bas.pack(fill="x")
+        bas.pack(side="bottom", fill="x")
         ttk.Button(bas, text="✗ Ne rien envoyer",
                    command=self._renoncer).pack(side="left")
         self.btn_ok = ttk.Button(bas, text="✓ Envoyer", command=self._valider)
         self.btn_ok.pack(side="right")
+
+        self.toile = tk.Canvas(self, cursor="crosshair", highlightthickness=0,
+                               bg=th.BG)
+        self.toile.pack(padx=6, pady=(0, 6))
 
         self._redessiner()
         self.toile.bind("<ButtonPress-1>", self._presser)
@@ -135,10 +152,31 @@ class FenetreImage(tk.Toplevel):
         except tk.TclError:
             pass
 
+    def _bornes_affichage(self) -> tuple[int, int]:
+        """Ce que l'écran offre VRAIMENT, pas ce qu'on a supposé qu'il offrait.
+
+        `MAX_H = 680` a été posé pour un écran 1080p sans mise à l'échelle. Sur
+        un portable réglé à 125 % ou 150 %, ces 680 pixels logiques en valent
+        850 ou 1020 de réels, et la fenêtre — barre, aide, toile, sorties —
+        dépasse le bord bas. On lit alors la hauteur DÉCLARÉE par Tk, qui est
+        déjà en pixels logiques, plutôt que d'en supposer une.
+
+        La réserve couvre la barre du haut, la ligne d'aide, les deux boutons
+        et la barre des tâches. Un plancher garde la fenêtre utilisable sur un
+        très petit écran : mieux vaut une image réduite qu'une fenêtre dont on
+        ne voit rien.
+        """
+        try:
+            dispo = int(self.winfo_screenheight()) - 300
+        except Exception:                                     # noqa: BLE001
+            dispo = MAX_H
+        return MAX_L, max(360, min(MAX_H, dispo))
+
     def _redessiner(self) -> None:
         from PIL import ImageTk
+        max_l, max_h = self._bornes_affichage()
         self._echelle = im.echelle_de(self.img.width, self.img.height,
-                                      MAX_L, MAX_H)
+                                      max_l, max_h)
         l = max(1, int(self.img.width * self._echelle))
         h = max(1, int(self.img.height * self._echelle))
         # La référence est gardée sur l'instance : Tk ne retient pas les

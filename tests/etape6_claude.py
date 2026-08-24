@@ -302,6 +302,25 @@ cas("`Bash` naît avec accord humain et sans blanc-seing possible",
     and ct.normaliser_outil(internes["Bash"])["memorisable"] is False)
 cas("… `Task` aussi : un sous-agent lance SES outils, chacun repassant ici",
     internes["Task"].get("accord_humain"))
+
+# LA DÉLÉGATION SE DÉCLARE SOUS SES DEUX NOMS. Le CLI a renommé cet outil
+# `Task` → `Agent`, et la règle 1 refuse tout outil non déclaré : le renommage
+# a donc rendu la délégation impossible, avec un motif qui accusait le modèle
+# d'employer un outil inconnu là où c'est notre liste qui avait vieilli. Le
+# défaut est SILENCIEUX pour qui lit le code — la ligne `Task` est toujours là,
+# parfaitement correcte, et rien ne dit qu'elle ne désigne plus rien.
+for _nom in ("Agent", "Task"):
+    cas(f"« {_nom} » est déclaré : la version du CLI ne décide pas si l'on "
+        f"sait déléguer", _nom in internes,
+        detail=f"déclarés : {sorted(internes)}")
+egal("… et les deux réclament le MÊME droit, sinon l'un des deux "
+     "s'autoriserait sans que l'onglet le montre",
+     internes["Agent"]["droits"], internes["Task"]["droits"])
+cas("… et les deux exigent l'accord humain : un sous-agent ne se mémorise "
+    "pas, quel que soit le nom qu'il porte",
+    all(internes[n].get("accord_humain")
+        and ct.normaliser_outil(internes[n])["memorisable"] is False
+        for n in ("Agent", "Task")))
 egal("`WebFetch` est de portée SORTANTE — il fait quitter le poste",
      internes["WebFetch"]["portee"], ct.SORTANTE)
 

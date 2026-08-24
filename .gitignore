@@ -63,12 +63,27 @@ __pycache__/
 
 # --- AUDIO ET CAPTURES -----------------------------------------------------
 # Des enregistrements de voix réelles sont des données personnelles au sens du
-# RGPD, y compris la sienne.
+# RGPD, y compris la sienne. La liste couvre les formats que les
+# enregistreurs de Windows produisent SANS qu'on les choisisse : le
+# Magnétophone rend du `.m4a`, et un `.wav` interdit à côté d'un `.m4a` permis
+# n'aurait protégé que par chance.
 *.wav
 *.mp3
+*.m4a
+*.mp4
+*.ogg
+*.flac
+*.webm
 *.png
 *.jpg
 !tests/fixtures/**
+
+# --- SAUVEGARDES DE CONFIGURATION ------------------------------------------
+# `config.json` est déjà exclu ; ses copies portent les mêmes secrets et des
+# noms qu'on invente au moment où l'on en a besoin — `.bak`, `.avant-x`, la
+# date du jour. Un motif large vaut mieux qu'une liste qu'on complète après
+# coup, c'est-à-dire trop tard.
+config.json.*
 
 # --- NOTES DE TRAVAIL ------------------------------------------------------
 # Journal de reprise de séance : où l'on en était, ce qui bloquait, ce qui a

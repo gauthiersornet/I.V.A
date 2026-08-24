@@ -113,6 +113,56 @@ class FenetreFeutre(tk.Toplevel):
                   style="Faible.TLabel", wraplength=760,
                   justify="left").pack(anchor="w", padx=12)
 
+        # ------------------------------------------------------------------
+        # LES SORTIES SE RÉSERVENT AVANT LA ZONE — même défaut que l'éditeur
+        # d'image, même remède.
+        # ------------------------------------------------------------------
+        # `pack` empile dans l'ordre des appels, et quand la fenêtre demande
+        # plus de hauteur que l'écran n'en offre, ce sont les DERNIERS empilés
+        # qui sont rognés. La zone de texte venait avant, avec `expand=True` :
+        # elle réclamait toute la place disponible, et les deux boutons —
+        # empilés en dernier — passaient sous le bord de l'écran.
+        #
+        # Mesuré : 684 px de fenêtre avec une consigne courte, 764 px avec une
+        # consigne de trois lignes. Trente-six pixels de marge séparaient le
+        # cas qui marche du cas qui ne marche pas, et rien ne le disait.
+        #
+        # C'EST LE PIRE ÉCRAN OÙ PERDRE SES BOUTONS. On y montre un texte
+        # qu'on s'apprête à envoyer au modèle, et le seul geste qui reste est
+        # la croix — donc renoncer. On ne peut plus ni valider le caviardage ni
+        # le refuser explicitement : l'écran demande une décision qu'il rend
+        # inatteignable, et l'on conclut que le feutre ne marche pas.
+        #
+        # Empilées en `side="bottom"` AVANT la zone, les sorties ont leur place
+        # réservée ; la zone prend ce qui reste. L'ordre visuel est inchangé :
+        # en `bottom`, chaque nouvelle venue se pose AU-DESSUS de la
+        # précédente, donc barre puis compte puis options rendent bien
+        # options / compte / barre de haut en bas.
+        barre = ttk.Frame(self, padding=12)
+        barre.pack(side="bottom", fill="x")
+        ttk.Button(barre, text="✗ Rejeter — ne rien transmettre",
+                   command=self._rejeter).pack(side="left")
+        ttk.Button(barre, text="✓ Envoyer caviardé",
+                   command=self._envoyer).pack(side="right")
+
+        self.compte = ttk.Label(self, text="", style="Faible.TLabel")
+        self.compte.pack(side="bottom", fill="x", padx=12, pady=(6, 0))
+
+        # L'AIDE SE DEMANDE, ELLE NE S'ÉTALE PAS. Chaque option portait son
+        # paragraphe sous la case : la fenêtre grandissait à proportion du
+        # nombre d'options, et c'est cette hauteur qui poussait les boutons
+        # sous le bord de l'écran. Le titre reste lisible, l'explication vient
+        # au survol — rien n'est perdu, et la fenêtre cesse de dépendre de la
+        # longueur des textes.
+        opts = ttk.Frame(self, padding=(12, 0))
+        opts.pack(side="bottom", fill="x")
+        for champ, libelle, aide in OPTIONS:
+            case = ttk.Checkbutton(opts, text=libelle,
+                                   variable=self.vars[champ],
+                                   command=self._retenir)
+            case.pack(anchor="w")
+            th.infobulle(case, aide, largeur=520)
+
         self.zone = th.zone_texte(self, width=LARGEUR, height=HAUTEUR,
                                   wrap="word")
         self.zone.pack(fill="both", expand=True, padx=12, pady=6)
@@ -128,24 +178,6 @@ class FenetreFeutre(tk.Toplevel):
         # Le feutre passe DEVANT le survol : un mot déjà masqué reste noir
         # quand on repasse dessus, sinon on croirait l'avoir démasqué.
         self.zone.tag_raise("feutre")
-
-        opts = ttk.Frame(self, padding=(12, 0))
-        opts.pack(fill="x")
-        for champ, libelle, aide in OPTIONS:
-            ttk.Checkbutton(opts, text=libelle, variable=self.vars[champ],
-                            command=self._retenir).pack(anchor="w")
-            ttk.Label(opts, text="   " + aide, style="Faible.TLabel",
-                      wraplength=740, justify="left").pack(anchor="w")
-
-        self.compte = ttk.Label(self, text="", style="Faible.TLabel")
-        self.compte.pack(fill="x", padx=12, pady=(6, 0))
-
-        barre = ttk.Frame(self, padding=12)
-        barre.pack(fill="x")
-        ttk.Button(barre, text="✗ Rejeter — ne rien transmettre",
-                   command=self._rejeter).pack(side="left")
-        ttk.Button(barre, text="✓ Envoyer caviardé",
-                   command=self._envoyer).pack(side="right")
 
         self._peupler()
         self.zone.bind("<ButtonPress-1>", self._presser)

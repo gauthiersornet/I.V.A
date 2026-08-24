@@ -292,6 +292,47 @@ cas("le rendu générique ne collecte toujours pas les tables",
 
 
 # ============================================================================
+print()
+print("— LA MOLETTE NE RÈGLE RIEN AU PASSAGE —")
+# ============================================================================
+# Tk lie `<MouseWheel>` sur les CLASSES `TCombobox` et `TSpinbox` : survoler
+# une liste déroulante en faisant défiler un panneau suffit à en changer la
+# valeur. Le défaut est silencieux — on découvre le moteur ou le modèle changé
+# bien plus tard, sans pouvoir le relier au geste.
+import tkinter.ttk as _ttk
+
+th.poser(racine_tk)
+_combo = _ttk.Combobox(racine_tk, values=["un", "deux", "trois"],
+                       state="readonly")
+_combo.current(0)
+_avant = _combo.get()
+_combo.event_generate("<MouseWheel>", delta=-120)
+racine_tk.update()
+egal("la molette ne change plus la valeur d'une liste déroulante",
+     _combo.get(), _avant)
+
+# ET LE PANNEAU DOIT DÉFILER QUAND MÊME. Les étiquettes se lisent
+# `widget → TCombobox → . → all`, et le défilement est posé par `bind_all`,
+# donc sur `all`, EN DERNIER. Rendre « break » dans la classe couperait la
+# route avant lui : la molette deviendrait morte au survol de chaque liste,
+# ce qui remplacerait une surprise par une paralysie. C'est le critère qui
+# distingue « neutraliser » de « avaler », et sans lui la correction paraîtrait
+# bonne tout en cassant le défilement.
+_atteint = []
+racine_tk.bind_all("<MouseWheel>", lambda _e: _atteint.append(1))
+_combo.event_generate("<MouseWheel>", delta=-120)
+racine_tk.update()
+cas("… mais l'événement poursuit jusqu'à `all` : le panneau défile encore",
+    bool(_atteint))
+racine_tk.unbind_all("<MouseWheel>")
+
+cas("la neutralisation est posée sur la CLASSE, pas widget par widget — une "
+    "liste écrite demain serait sinon la seule à redevenir sensible",
+    "bind_class" in (RACINE / "core" / "ui" / "theme.py").read_text(
+        encoding="utf-8"))
+
+
+# ============================================================================
 racine_tk.destroy()
 print()
 if _echecs:

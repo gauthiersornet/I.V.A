@@ -1226,19 +1226,69 @@ class Fenetre(tk.Tk):
                                          self.rendu.valeurs())
         for p in plaintes:
             self._dire("⚙️  " + p)
-        regimes = pn.appliquer(self.config_, aecrire)
+        # LES CHANGEMENTS SE LISENT AVANT L'ÉCRITURE, sans quoi il n'y a plus
+        # rien à comparer : `appliquer()` écrit, et l'ancien devient le neuf.
+        changes = pn.changements(self.config_, aecrire)
+        regimes = pn.appliquer(self.config_, aecrire, self.rendu.panneau)
         cf.enregistrer(self.config_, self.chemin_config)
         # Durcir un réglage en séance doit mordre TOUT DE SUITE : les accords
         # « toujours » d'avant ne valent plus (§ 3.5).
         self.porte.reglages_ont_change("le paramétrage")
+        refus = self._prevenir_les_mods(changes)
         if cf.REDEMARRAGE in regimes:
             self._dire("💾 enregistré — un redémarrage est nécessaire pour une "
                        "partie des réglages")
+        elif refus:
+            # LE MOTIF DU MOD PASSE AVANT LE NÔTRE. Il sait lequel de ses
+            # réglages attend quoi ; le corps ne sait dire que « rebranche ».
+            self._dire("💾 enregistré — " + refus[0])
+            for autre in refus[1:]:
+                self._dire("⚙️  " + autre)
         elif cf.RECONNEXION in regimes:
             self._dire("💾 enregistré — rebranche le cerveau (🔁) pour le reste")
         else:
             self._dire("💾 enregistré — tout s'applique tout de suite")
         self._batir()
+
+    def _prevenir_les_mods(self, changes: dict) -> list:
+        """Dit à chaque mod ce qui vient de changer chez lui — § 11.2.
+
+        **Le contrat le promettait, personne ne l'appelait.** `Module.appliquer`
+        porte en toutes lettres « le corps appelle à CHAQUE changement en
+        séance », et le connecteur Claude prépare son motif exact — « ce réglage
+        part avec l'ouverture de la session » — depuis toujours. Aucun appel
+        n'existait : le champ s'affichait, s'enregistrait et n'agissait pas,
+        c'est-à-dire l'invariant 2 en personne, dans le mécanisme même écrit
+        pour l'empêcher.
+
+        Seul un mod CHARGÉ est prévenu : un mod décoché n'a pas d'instance, et
+        rien de ce qu'on règle chez lui n'est encore en train de tourner.
+
+        Un mod qui lève ne fait pas tomber l'enregistrement : ce qui est écrit
+        l'est déjà, et perdre la sauvegarde parce qu'un module s'étrangle en
+        étant prévenu serait une punition sans rapport avec la faute.
+        """
+        refus = []
+        for chemin, valeur in changes.items():
+            morceaux = chemin.split(".")
+            # `{espace}.{nom}.config.{cle}` — les droits et les politiques ne
+            # passent pas par là : ils vivent dans la porte, pas dans le mod.
+            if len(morceaux) < 4 or morceaux[2] != "config":
+                continue
+            espace, nom, cle = morceaux[0], morceaux[1], ".".join(morceaux[3:])
+            entree = next((e for e in self.registre.entrees.values()
+                           if e.espace == espace and e.nom == nom), None)
+            if entree is None or entree.instance is None:
+                continue
+            try:
+                ok, motif = entree.instance.appliquer(cle, valeur)
+            except Exception as e:                            # noqa: BLE001
+                logger.debug("⚙️  %s.%s a levé en étant prévenu : %s",
+                             espace, nom, e)
+                continue
+            if not ok and motif:
+                refus.append(motif)
+        return refus
 
     def _basculer(self, ident: str) -> None:
         entree = self.registre.entrees.get(ident)
@@ -3267,34 +3317,18 @@ def _lire(p: Path) -> bytes:
 
 
 def _infobulle(widget, texte: str) -> None:
-    """Une infobulle sombre. Les icônes portent la moitié du sens de la barre ;
-    sans elles, il faut pouvoir demander ce qu'elles veulent dire."""
-    boite = {}
+    """L'infobulle du THÈME, pas une seconde.
 
-    def montrer(_e=None):
-        if boite.get("t") or not texte:
-            return
-        t = tk.Toplevel(widget)
-        t.overrideredirect(True)
-        t.attributes("-topmost", True)
-        tk.Label(t, text=texte, background=th.BG_SEL, foreground=th.FG,
-                 padx=8, pady=4, font=th.EMOJI).pack()
-        x = widget.winfo_rootx()
-        y = widget.winfo_rooty() - 30
-        t.geometry(f"+{x}+{max(0, y)}")
-        boite["t"] = t
+    Elle vivait ici, et le feutre en a eu besoin à son tour. Deux copies d'un
+    même comportement, c'est deux occasions de les voir diverger — et celle
+    qu'on n'a pas modifiée est toujours celle qu'on regarde quand on cherche
+    pourquoi l'autre se comporte autrement.
 
-    def cacher(_e=None):
-        t = boite.pop("t", None)
-        if t is not None:
-            try:
-                t.destroy()
-            except Exception:                                 # noqa: BLE001
-                pass
-
-    widget.bind("<Enter>", montrer)
-    widget.bind("<Leave>", cacher)
-    widget.bind("<ButtonPress>", cacher)
+    Les icônes de la barre portent la moitié du sens : sans infobulle, il faut
+    pouvoir demander ce qu'elles veulent dire. C'est un libellé court, donc pas
+    d'enroulement — il se pose au-dessus, comme avant.
+    """
+    th.infobulle(widget, texte)
 
 
 # CE QUE LE DRAPEAU DEMANDE. Deux orthographes pour une seule chose : celle

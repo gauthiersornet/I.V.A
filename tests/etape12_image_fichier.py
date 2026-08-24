@@ -344,6 +344,77 @@ cas("un genre sans outil rend « pas d'outil » plutôt que le contenu",
 
 # ============================================================================
 print()
+print("— LES SORTIES DE L'ÉDITEUR RESTENT ATTEIGNABLES —")
+# ============================================================================
+# `pack` empile dans l'ordre des appels, et quand la fenêtre demande plus de
+# hauteur que l'écran n'en offre, ce sont les DERNIERS empilés qui sont rognés.
+# La toile venait avant les boutons : une image un peu haute, ou une mise à
+# l'échelle Windows à 125 %, et « ✓ Envoyer » passait sous le bord de l'écran.
+#
+# C'EST LA PIRE FORME DE CE DÉFAUT. La fenêtre affiche une donnée qu'on
+# s'apprête à envoyer au modèle, et le seul geste qui reste est la croix —
+# c'est-à-dire renoncer. L'écran demande une décision qu'il rend inatteignable,
+# et l'utilisateur conclut que le caviardage ne marche pas.
+try:
+    import tkinter as tk
+    _racine = tk.Tk()
+    _racine.withdraw()
+except Exception as _e:                                       # noqa: BLE001
+    print(f"  — aucun affichage disponible ({_e}) : section sans objet —")
+else:
+    from PIL import Image as _Image
+
+    from core.ui import image as _ui
+    from core.ui import theme as _th
+
+    _th.poser(_racine)
+    _ecran = int(_racine.winfo_screenheight())
+
+    def _fenetre(l, h):
+        _buf = io.BytesIO()
+        _Image.new("RGB", (l, h), "white").save(_buf, "PNG")
+        f = _ui.FenetreImage(_racine, _buf.getvalue())
+        f.update_idletasks()
+        return f
+
+    _f = _fenetre(1362, 1002)
+    # `btn_ok.master` EST la barre des sorties : on interroge l'agencement
+    # réel, pas une constante recopiée dans le banc.
+    egal("la barre des sorties est réservée en BAS — sinon elle est la "
+         "première rognée, et elle porte les deux seules décisions possibles",
+         _f.btn_ok.master.pack_info().get("side"), "bottom")
+    cas("… et elle est empilée AVANT la toile : réserver après ne réserve "
+        "rien",
+        list(_f.pack_slaves()).index(_f.btn_ok.master)
+        < list(_f.pack_slaves()).index(_f.toile),
+        detail=str([w.winfo_class() for w in _f.pack_slaves()]))
+    cas("la fenêtre tient dans l'écran DÉCLARÉ, pas dans un écran supposé",
+        _f.winfo_reqheight() <= _ecran,
+        detail=f"{_f.winfo_reqheight()} px pour {_ecran} px")
+    _f.destroy()
+
+    # UNE IMAGE ABSURDEMENT HAUTE — le cas qui débordait à coup sûr.
+    _g = _fenetre(900, 4000)
+    cas("une image quatre fois plus haute que l'écran ne fait pas déborder la "
+        "fenêtre : la toile suit l'écran, elle ne l'impose pas",
+        _g.winfo_reqheight() <= _ecran,
+        detail=f"{_g.winfo_reqheight()} px pour {_ecran} px")
+    cas("… et la toile reste visible plutôt que réduite à rien",
+        _g.toile.winfo_reqheight() >= 100,
+        detail=f"{_g.toile.winfo_reqheight()} px")
+    _g.destroy()
+
+    # ON NE GROSSIT JAMAIS une petite image : l'agrandir donnerait à croire
+    # qu'on masque des pixels qui n'existent pas.
+    _p = _fenetre(120, 90)
+    egal("une image plus petite que le cadre garde sa taille",
+         (_p.toile.winfo_reqwidth(), _p.toile.winfo_reqheight()), (120, 90))
+    _p.destroy()
+    _racine.destroy()
+
+
+# ============================================================================
+print()
 if _echecs:
     print(f"✗ {len(_echecs)} critère(s) en échec :")
     for t in _echecs:
