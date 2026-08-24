@@ -1,10 +1,19 @@
-# Le flux des chunks : détecter, grouper, attribuer
+# Le flux des chunks : détecter, grouper, accumuler, attribuer
 
-Comment une onde qui entre par le micro devient une phrase attribuée à
-quelqu'un — ou ne le devient pas.
+Comment une onde qui entre par le micro devient un **tour de parole**
+attribué à quelqu'un et transmis au modèle — ou ne le devient pas.
 
 Ce document est la **règle**, pas le commentaire du code. Quand les deux
 divergent, c'est le code qui a tort.
+
+Il porte deux responsabilités distinctes :
+
+- le **flux** (§ 2, § 3, § 4) : comment les segments deviennent des tours,
+  quand on décode, quand on envoie ;
+- l'**attribution** (§ 5 à § 8) : qui a dit quoi dans un segment fermé.
+
+L'attribution est une dépendance du flux : le flux l'appelle à chaque
+fermeture de segment ; elle ne décide jamais d'envoyer.
 
 ---
 
@@ -27,6 +36,11 @@ Trois conséquences, appliquées partout :
 3. **Ce qu'on ne peut pas attribuer, on le jette.** Attribuer au hasard donne
    à quelqu'un les droits d'un autre.
 
+Et un quatrième, propre au flux :
+
+4. **La segmentation est pilotée par l'audio, jamais par le texte.** Le texte
+   ne peut qu'ajouter de la patience, jamais couper.
+
 ---
 
 ## 1. Les cinq sources d'information
@@ -36,7 +50,7 @@ Tout ce dont on dispose, et ce que chacune sait dire.
 | # | Source | Ce qu'elle sait | Ce qu'elle ne sait pas |
 |---|---|---|---|
 | 1 | **Empreinte** (pyannote wespeaker) | à quoi un morceau ressemble | qui parle quand ça se mélange |
-| 2 | **Superposition** (pyannote segmentation-3.0) | **combien** de voix portent un morceau | lesquelles |
+| 2 | **Superposition** (pyannote segmentation-3.0) | **combien** de voix portent un morceau, et **où** | lesquelles |
 | 3 | **État de la synthèse** (`lecteur.parle`) | si notre propre voix est **forcément** dans le signal | rien d'autre |
 | 4 | **Texte prononcé** (`_dernier_assistant`) | ce qu'on vient de dire, mot pour mot | quand on ne parle pas |
 | 5 | **Continuité** (locuteur courant, silence écoulé) | qui menait la conversation | qui vient d'entrer |
@@ -48,24 +62,51 @@ Le **rôle** n'est PAS une source. Il ne doit jamais entrer dans l'attribution :
 attribuer à qui a les droits, c'est fabriquer les droits qu'on voulait
 vérifier.
 
+Le **texte transcrit** n'est pas non plus une source de segmentation (§ 4.3) :
+il sait dire « ce n'est pas fini », jamais « c'est fini ».
+
 ---
 
 ## 2. Le flux, de bout en bout
 
 ```
-micro ──► trames de 512 ──► VAD ──► SEGMENT (fermé par silence ou 15 s)
+micro ──► trames de 512 ──► VAD ──► SEGMENT (fermé par silence)
                              │
-                             ├──► [temps réel] surveillance barge-in
+                             ├──► [temps réel] surveillance barge-in        (§ 3)
                              │
-                             └──► [fil de travail] transcription + attribution
+                             └──► [fil de travail]
+                                    attribution sur le segment (§ 5)
+                                    ──► ACCUMULATEUR DE TOUR (§ 4)
+                                          ──► décodage (streaming ou burst)
+                                          ──► TOUR SCELLÉ ──► modèle
 ```
 
 Deux chemins, deux budgets, deux décisions différentes :
 
 - **Temps réel** (fil audio) : *faut-il interrompre la synthèse ?* Doit
   répondre en moins de 700 ms. Ne nomme personne.
-- **Fil de travail** (segment fermé) : *qui a dit quoi, et est-ce que ça part
-  au modèle ?* Peut prendre le temps qu'il faut.
+- **Fil de travail** (segment fermé) : *qui a dit quoi, et le tour est-il
+  complet ?* Peut prendre le temps qu'il faut.
+
+Le segment n'est **plus l'unité qui part au modèle**. C'est l'unité de mesure ;
+le **tour** est l'unité d'envoi.
+
+### 2.1 Le tampon circulaire n'a pas d'état plein/vide
+
+Le tampon de 10 s est un **plafond de mémoire, pas un seuil de démarrage**.
+Toute passe travaille sur son contenu courant, fût-ce 400 ms de parole.
+Aucun composant ne conditionne son démarrage à la durée d'audio disponible,
+sauf l'attribution d'identité, qui peut s'abstenir explicitement avec motif
+(bornes de niveau inconnues, aucune zone exclusive accumulée). Dans ce cas le
+texte part quand même, étiqueté « locuteur en doute » : c'est l'identité qui
+attend, pas la transcription.
+
+Les 10 s servent à deux choses : le raccommodage entre fenêtres (trames
+partagées) et le pré-roll rétrospectif. Rien d'autre.
+
+`segment_max_ms` (15 s) ne fait pas traiter un bloc de 15 s d'un coup : il
+force une fermeture de segment, et le segment rejoint l'accumulateur comme les
+autres.
 
 ---
 
@@ -136,13 +177,124 @@ Une voix sans droit d'interrompre **ne déclenche ni l'une ni l'autre**, et le
 compteur de parole est remis à zéro — sans quoi le veto ne ferait que retarder
 la coupure d'une image.
 
+Au casque, la pause garde une seconde vertu : si le meneur est une voix
+autorisée mais encore en doute, la pause réflexe **achète du temps
+d'accumulation réversible** — l'utilisateur continue dans un micro propre,
+l'union des zones exclusives grossit, le doute se lève.
+
 ---
 
-## 4. Fil de travail : qui a dit quoi
+## 4. Fil de travail : l'accumulateur de tour
+
+Le segment est fermé et attribué (§ 5). Il ne part pas au modèle : il rejoint
+le tour en cours.
+
+### 4.1 Machine à états
+
+```
+OUVERT    : audio en cours, segments fermés arrivent et s'empilent
+CANDIDAT  : silence ≥ T → délai de grâce (~500–800 ms, par locuteur)
+            toute reprise audio ramène à OUVERT
+SCELLÉ    : envoi au modèle. Irréversible.
+```
+
+**On ne scelle un bloc qu'après avoir vu la suite — ou son absence.** Le
+silence est une suite d'un genre particulier, la suite vide ; le délai de
+grâce est le temps qu'on accepte d'attendre pour la voir.
+
+**Déclencheurs de scellement**, les seuls :
+
+- silence long — `T` modulé par le détecteur de patience (§ 4.3), plafond dur
+  `T_max` qui s'impose à tout ;
+- changement de locuteur (bornes du § 5.1) — ferme un sous-bloc par voix ; en
+  multilocuteur, il scelle le tour seulement si le VAD s'arrête aussi.
+
+Aucun composant textuel ne scelle ni ne coupe. Une reprise dans le délai de
+grâce n'est pas une exception à rattraper : c'est un segment de plus dans un
+tour encore ouvert.
+
+Ce qu'un tour contient, il le contient en entier : si plusieurs demandes
+s'enchaînent sans coupe audio, elles vont dans le même prompt et le modèle
+fait le tri. Pas de détecteur sémantique de frontière entre demandes.
+
+### 4.2 Blocs typés, deux modes de décodage
+
+L'accumulateur porte une liste ordonnée de blocs, chacun `texte_final` ou
+`audio_en_attente`, avec locuteur et motif. Ce qui distingue les modes est
+**l'opération exécutée à la fermeture d'un segment** :
+
+| Mode | À la fermeture d'un segment | Au scellement |
+|---|---|---|
+| **streaming** | décoder maintenant → `texte_final` | concaténer, envoyer |
+| **burst** | garder l'audio → `audio_en_attente` | décoder tout d'un coup (par locuteur, blocs ≤ ~25 s), envoyer |
+
+**Streaming** : latence minimale — au scellement, seul le dernier segment reste
+à décoder. Whisper travaille sur 1–3 s.
+
+**Burst** : justesse maximale — Whisper reçoit 5–30 s, sa fenêtre native ; les
+tokens finaux sont éclairés par les phrases précédentes. Latence
+proportionnelle à la longueur du tour. Mode de repli quand le matériel ne suit
+pas.
+
+**Accumulation locale en streaming.** Un segment décodé dont les derniers
+tokens sont faibles (`avg_logprob` / `no_speech_prob` du dernier segment
+Whisper, seuil `weak_tail_logprob` à mesurer) **et** dont le segment suivant est
+du même locuteur n'est pas finalisé : son audio reste en `audio_en_attente` et
+il est re-décodé fusionné avec le suivant dès que celui-ci est fermé. On itère
+tant que la condition tient. C'est un burst de portée réduite à l'intérieur du
+streaming, pas un mode à part.
+
+Pourquoi ce n'est pas gratuit, et pourquoi ça compte quand même : la coupe sur
+silence tombe **à l'intérieur du tour d'une même personne**, là où la
+continuité linguistique est la plus forte — le cas le moins favorable au
+découpage. Une coupe sur frontière de locuteur, elle, coupe là où le contexte
+s'affaiblit de lui-même (§ 5.1). D'où l'`initial_prompt` et l'accumulation
+locale : ils rendent au segment ce que la coupe lui a pris.
+
+**Bascule de mode en cours de tour** : streaming → burst, on arrête de décoder
+les segments qui se ferment ; burst → streaming, on vide les
+`audio_en_attente` vers Whisper. Aucun bloc n'est perdu. Bascule automatique
+envisageable, pilotée par le détecteur de patience : un tour qui ressemble à
+une dictée passe en burst pour la suite.
+
+### 4.3 Le détecteur de patience (RunDetector)
+
+Optionnel, activable dans la config. Identique dans les deux modes.
+
+Rôle unique : **patience**. Il lit le texte décodé disponible et ne peut que
+dire « attends, l'utilisateur n'a pas terminé » — fin sur connecteur,
+énumération ouverte, préposition en suspens, hésitation terminale, « … ». Il
+rallonge `T` ; il ne peut jamais provoquer une coupe ni raccourcir `T` sous la
+valeur par défaut. `T_max` s'impose à lui.
+
+Motif : Whisper « répare » les phrases tronquées en phrases complètes
+(mesuré : 1 cas sur 3 conserve les « … »). Un texte qui semble complet
+n'apporte donc aucune information ; un texte qui semble inachevé est fiable.
+Un détecteur de fin à 33 % ne vaut rien ; un détecteur d'inachèvement à très
+peu de faux positifs vaut une seconde de patience bien placée.
+
+En burst, il ne voit du texte que si un décodage intermédiaire est demandé ;
+sinon il est inactif et seul le silence pilote.
+
+### 4.4 Contraintes de décodage
+
+- Découpe avec chevauchement de 200–300 ms plutôt qu'à la frontière exacte du
+  silence (perte de consonnes finales, réflexe de réparation).
+- `initial_prompt` : en streaming, texte des blocs finalisés du tour courant ;
+  en burst, texte final du tour précédent, borné à ~200 tokens.
+- Un segment se découpe en **sous-blocs par zone exclusive** (§ 5.1) avant
+  décodage ; les zones mêlées ne sont pas décodées, elles sont marquées
+  (§ 5.7). Ce n'est plus une retranscription : c'est la règle normale.
+- Chaque décision — finalisation, mise en attente, scellement, bascule — est
+  journalisée avec son motif lisible.
+
+---
+
+## 5. Fil de travail : qui a dit quoi
 
 Le segment est fermé. On a tout le temps, et toute la matière.
 
-### 4.1 On demande les BORNES au modèle, on ne les reconstruit pas
+### 5.1 On demande les BORNES au modèle, on ne les reconstruit pas
 
 J'avais d'abord découpé le segment en morceaux d'une seconde, mesuré chacun,
 puis regroupé ceux qui se ressemblaient — une diarisation à la main, avec ses
@@ -166,6 +318,9 @@ seuils et ses cas tordus. **La mesure a tranché contre cette approche.**
 **Résolution 17 ms, 15–31 ms de calcul.** Un découpage régulier tombait
 forcément à côté de la frontière ; le modèle la place au bon endroit.
 
+Ces bornes sont ce que le flux consomme : la « coupe au changement de
+locuteur » du § 4.1 n'est pas inférée, elle est lue ici.
+
 Les `locN` sont des étiquettes **locales au segment** — jamais des identités.
 Nommer est le métier du carnet, pas d'un modèle qui ne l'a jamais lu.
 
@@ -185,10 +340,11 @@ poste :
 qu'il faudrait de toute façon rattacher au carnet, c'est-à-dire le travail
 qu'on doit faire quoi qu'il arrive.
 
-### 4.2 Chaque voix se nomme sur TOUT ce qu'elle a dit SEULE
+### 5.2 Chaque voix se nomme sur TOUT ce qu'elle a dit SEULE
 
 Pour chaque locuteur local, on concatène ses zones **exclusives** — celles où
-lui seul parle — et l'on tire **une** empreinte de l'ensemble.
+lui seul parle — et l'on tire **une** empreinte de l'ensemble (moyenne des
+empreintes par zone pondérée par durée, équivalent en cosinus, sans collage).
 
 C'est ce qui produisait le symptôme le plus visible : *« le plus proche est
 Lucas à 0,10 »* sur un segment parfaitement reconnaissable. L'empreinte n'était
@@ -201,7 +357,7 @@ anonyme et ne pèse que par sa durée.
 L'assistant concourt dans le même contraste, sans seuil particulier. S'il
 gagne, c'est nous : rien ne remonte.
 
-### 4.3 Combien de voix dans la phrase ?
+### 5.3 Combien de voix dans la phrase ?
 
 | Constat | Conclusion |
 |---|---|
@@ -215,7 +371,7 @@ Le dernier cas mérite d'être dit : retomber sur une fenêtre unique reviendrai
 « quelqu'un qu'on ne sait pas nommer », et la politique des inconnus
 s'applique.
 
-### 4.4 Quand plusieurs voix se disputent la phrase
+### 5.4 Quand plusieurs voix se disputent la phrase
 
 Si aucune ne domine (`segment_min_confidence`, 0,6 du temps de parole), on
 n'attribue pas. Coller un nom au tout donnerait à l'une les droits de l'autre.
@@ -225,10 +381,10 @@ superposition apparaissait : une phrase de dix secondes partait à la poubelle
 parce qu'un « oui » l'avait chevauchée sur trois dixièmes. Les zones **nettes**
 sont parfaitement attribuables ; seules les mêlées ne le sont pas.
 
-### 4.5 Quand l'acoustique n'écarte plus, la CONTINUITÉ départage
+### 5.5 Quand l'acoustique n'écarte plus, la CONTINUITÉ départage
 
 Si l'écart entre les deux meilleurs candidats tombe sous la marge exigée pour
-cette paire (§ 4.6), on ne tire pas à pile ou face : de deux candidats qu'on ne
+cette paire (§ 5.6), on ne tire pas à pile ou face : de deux candidats qu'on ne
 sait pas séparer, **celui qui menait déjà la conversation** est le plus
 probable. C'est la seule information qui reste quand la mesure n'en donne plus,
 et elle ne coûte rien.
@@ -236,7 +392,12 @@ et elle ne coûte rien.
 C'est ce qui règle `A ? A` : le milieu revient à A parce que A tenait la
 parole, sans qu'aucun seuil de reconnaissance ait eu à trancher.
 
-### 4.6 La marge dépend de la PAIRE
+Le **niveau** est une autre preuve de géométrie, jamais d'identité : un niveau
+hors des bornes de session du locuteur revendiqué amplifie le doute et peut
+justifier l'exclusion ; il ne confirme jamais un nom et n'entre jamais dans un
+duel de paire.
+
+### 5.6 La marge dépend de la PAIRE
 
 Quand il faut départager deux voix, l'écart exigé n'est pas une constante :
 
@@ -251,7 +412,7 @@ la confusion coûte le plus cher.
 
 > Réglage : `speaker_pair_contrast` (2,0). À 0, la marge redevient constante.
 
-### 4.7 Marquer les collisions dans le texte
+### 5.7 Marquer les collisions dans le texte
 
 Les zones mêlées ne s'attribuent pas, mais elles ne disparaissent pas
 silencieusement : le texte les porte.
@@ -265,7 +426,7 @@ des deux est connue d'office : c'est nous.
 
 ---
 
-## 5. Le filet par le TEXTE
+## 6. Le filet par le TEXTE
 
 Indépendant de toute empreinte, et il rattrape ce que l'acoustique laisse
 passer : **on sait ce qu'on vient de dire.**
@@ -287,7 +448,7 @@ confusion que le modèle a lui-même signalée.
 
 ---
 
-## 6. Une seule mémoire par chose
+## 7. Une seule mémoire par chose
 
 L'empreinte de l'assistant a existé en **deux exemplaires** : celle du barge-in
 (`Echo.reference`) et celle du suivi (`Suivi.assistant`). Une seule était
@@ -308,7 +469,7 @@ duplication : c'est le même objet indexé par ce dont il dépend.
 
 ---
 
-## 7. Récapitulatif des réglages
+## 8. Récapitulatif des réglages
 
 | Clé | Défaut | Ce qu'elle gouverne |
 |---|---|---|
@@ -320,25 +481,46 @@ duplication : c'est le même objet indexé par ce dont il dépend.
 | `speaker_pair_contrast` | 2,0 | la marge se durcit entre voix proches |
 | `echo_durcissement` | 1,3 | exigence × pendant la synthèse |
 | `echo_text_overlap` | 0,7 | part des mots qui trahit l'écho |
-| `new_voice_max_similarity` | 0,15 | **le** seuil qui refuse |
+| `new_voice_max_similarity` | 0,15 | **le** seuil qui refuse — voir § 9 |
 | `user_similarity_min` | 0,45 | signale une voix atypique, ne refuse rien |
+| `decode_mode` | streaming | `streaming` ou `burst` (§ 4.2) |
+| `turn_silence_ms` | par locuteur | `T` — silence qui ouvre CANDIDAT |
+| `turn_grace_ms` | 500–800 | délai de grâce avant SCELLÉ |
+| `turn_silence_max_ms` | ~2500 | `T_max` — plafond qui s'impose à tout |
+| `weak_tail_logprob` | à mesurer | seuil des tokens faibles (§ 4.2) |
+| `run_detector` | off | active le détecteur de patience (§ 4.3) |
 
-Les deux derniers ne font **pas** le même métier, et les confondre coûte cher :
-le second n'a jamais refusé personne.
+`new_voice_max_similarity` et `user_similarity_min` ne font **pas** le même
+métier, et les confondre coûte cher : le second n'a jamais refusé personne.
 
 ---
 
-## 8. Ce qui reste ouvert
+## 9. Ce qui reste ouvert
 
+- **Le seuil qui refuse.** `new_voice_max_similarity` à 0,15 est un seuil
+  absolu, ce que le § 0 proscrit. La direction retenue par ailleurs est
+  l'**inconnu épinglé** : `s_unk(A) = max_{B≠A} sim(A, B)`, mesuré au
+  démarrage sur le carnet, qui entre dans le tournoi comme un candidat
+  ordinaire avec la même règle de duel. Ce document ne l'a pas encore absorbé.
+  Point connu : sur un carnet à voix proches (paire à 0,82) la barre dérivée
+  (0,91) est jugée inatteignable ; à trancher avant de câbler.
+- **Une seule passe pour transcrire ET attribuer ?** `word_timestamps` de
+  faster-whisper rendrait des mots horodatés à répartir sur les bornes du
+  § 5.1 sans re-transcrire par zone. Deux chiffres manquent : le surcoût de
+  `word_timestamps` sur le turbo, et la dérive de ses frontières de mots par
+  rapport aux bornes pyannote sur pauses longues et hésitations. Si le surcoût
+  est faible, c'est le chemin naturel du burst.
+- **Le coût de qualité du découpage** — c'est ce qui décide entre streaming
+  et burst par défaut. Trois conditions : tour entier / segments avec
+  `initial_prompt` / segments sans. Mesurer le WER global et surtout le WER
+  des trois derniers mots de chaque segment, sur de l'audio à vraies pauses
+  intra-tour (pas seulement `VoixRef.wav`). En sortir `weak_tail_logprob`, et
+  la fréquence de déclenchement de l'accumulation locale : si elle tire sur un
+  segment sur deux, le streaming coûte presque le burst en calcul.
 - La superposition est éprouvée sur des signaux **synthétiques** — bornes,
   coût et plomberie validés, justesse sur voix réelles **non mesurée**.
 - Le marquage `[collision entre X et Y]` dans le texte n'est **pas encore
-  posé** : les zones sont détectées et écartées de l'attribution, mais la
-  transcription reste celle du segment entier. Le poser demande de
-  retranscrire les tronçons nets séparément — plus lent quand une collision
-  survient, inchangé sinon.
-- Le modèle travaille nativement sur 10 s ; `segment_max_ms` vaut 15 s. Un
-  segment plus long est traité d'un bloc, ce que le modèle accepte mais sur
-  quoi rien n'a été mesuré.
+  posé** ; avec le découpage par zone exclusive du § 4.4, il ne demande plus
+  de retranscription.
 - Le chargement du 6ᵉ moteur a été mesuré entre 1,3 s et 32 s selon l'état du
   cache disque. Il s'ajoute au lancement de la session.

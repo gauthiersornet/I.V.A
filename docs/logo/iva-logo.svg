@@ -35,10 +35,16 @@
        une tête penchée est quelqu'un qui s'abandonne à ce qu'il chante. -->
   <g transform="rotate(-7 128 140)">
 
-    <!-- L'antenne, terminée par un coeur et non par une bille -->
-    <path d="M128 62 L128 44" stroke="#4A4160" stroke-width="7" stroke-linecap="round"/>
-    <path d="M128 26 c-7-10-22-6-22 5 0 9 12 15 22 24 10-9 22-15 22-24 0-11-15-15-22-5z"
-          fill="#F2705C"/>
+    <!-- L'ANTENNE ÉMET. Deux sources de son, et elles ne disent pas la même
+         chose : la bouche chante — c'est lui —, l'antenne diffuse — c'est
+         l'agent qui parle au loin. Les ondes y sont plus courtes et plus
+         serrées qu'à la bouche, pour qu'on ne les confonde pas. -->
+    <path d="M128 62 L128 40" stroke="#4A4160" stroke-width="7" stroke-linecap="round"/>
+    <circle cx="128" cy="31" r="9" fill="#F2705C" stroke="#4A4160" stroke-width="5"/>
+    <g fill="none" stroke="#E8944F" stroke-width="5" stroke-linecap="round">
+      <path d="M114 17 Q128 5 142 17" opacity="0.9"/>
+      <path d="M104 10 Q128 -6 152 10" opacity="0.45"/>
+    </g>
 
     <!-- Le col -->
     <rect x="112" y="196" width="32" height="16" rx="7" fill="url(#corps)"/>
