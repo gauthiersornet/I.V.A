@@ -29,6 +29,15 @@ CE QUI SUSPEND L'ATTENTE. Le délai ne court pas pendant que quelqu'un parle :
 tour qui vient de se fermer alors que la parole continue déjà (une respiration
 prise pour une fin) attend donc la vraie fin, pas trois secondes de plus.
 
+ET AUCUNE DURÉE NE PASSE AVANT CETTE RÈGLE. Un plafond était consulté d'abord,
+et il coupait donc la parole : deux messages sont partis en pleine explication
+sous le motif « durée maximale atteinte ». Une borne en dur ne peut pas savoir
+ce qu'elle interrompt — une explication de deux minutes n'est pas un
+emballement, et aucune valeur ne sépare les deux. Le seul fait qui dise « il a
+fini » est la PAUSE. Tant que des trames passent la détection de parole, on
+attend, sans limite ; et si plus rien ne rend la main, on le DIT au lieu de
+livrer une phrase coupée en deux.
+
 CE QUI NE SE RASSEMBLE PAS. Deux locuteurs différents. Si quelqu'un d'autre
 prend la parole, le message en attente part immédiatement : ce n'est pas sa
 suite, c'est sa réponse, et les coller ferait dire à l'un ce qu'a dit l'autre.
@@ -71,6 +80,8 @@ class Rassembleur:
         self._depuis = 0.0            # fin du dernier morceau reçu
         self._ouvert = 0.0            # arrivée du PREMIER morceau
         self._morceaux = 0
+        # Dit UNE FOIS que ça dure, sans jamais forcer l'envoi.
+        self._dit_ca_dure = False
 
     # -- ce que la chaîne appelle ------------------------------------------
     def accueillir(self, phrase) -> None:
@@ -100,6 +111,7 @@ class Rassembleur:
             self._depuis = maintenant
             self._ouvert = maintenant
             self._morceaux = 1
+            self._dit_ca_dure = False
 
     def battre(self, parle: bool, *, forcer: bool = False) -> None:
         """Le battement du fil de travail. Livre quand le délai est tenu.
@@ -114,27 +126,30 @@ class Rassembleur:
                 self._sortir("la séance se termine")
                 return
             maintenant = self._horloge()
-            if maintenant - self._ouvert >= self.plafond_s:
-                # LE PLAFOND DIT LAQUELLE DES DEUX CAUSES l'a fait sauter, et
-                # ce n'est pas un détail de journal. Atteint pendant un
-                # SILENCE, c'est un tour très long qu'on livre — normal.
-                # Atteint pendant que ça PARLE, c'est qu'on vient de couper
-                # quelqu'un au milieu d'une phrase : soit un emballement (une
-                # télévision, un écho, une VAD coincée), soit un plafond réglé
-                # trop court pour de vraies explications.
-                #
-                # Sans cette distinction, les deux se lisent « durée maximale
-                # atteinte » — et l'on cherche l'emballement pendant des heures
-                # là où il n'y avait qu'un réglage à desserrer.
-                self._sortir(
-                    ("ça n'arrête pas de parler depuis %.0f s — emballement, "
-                     "ou plafond trop court (`tour_max_ms`)" % self.plafond_s)
-                    if parle else
-                    "le tour a atteint sa durée maximale (%.0f s)"
-                    % self.plafond_s)
-                return
             if parle:
-                return               # il n'a pas fini : on ne compte pas
+                # TANT QUE LA VAD LAISSE PASSER DES TRAMES, ON N'ENVOIE PAS —
+                # ET AUCUNE DURÉE NE PASSE AVANT CETTE RÈGLE.
+                #
+                # Le plafond était consulté EN PREMIER, donc il coupait la
+                # parole. Mesuré en séance : « il me coupe alors que je n'ai
+                # pas terminé de prompter », et deux messages partis en pleine
+                # explication sous le motif « durée maximale atteinte ».
+                #
+                # Une borne en dur ne peut pas savoir ce qu'elle interrompt.
+                # Une explication qui demande deux minutes n'est pas un
+                # emballement, et il n'existe aucune valeur qui distingue les
+                # deux — c'est pourquoi on ne la cherche plus. Le seul fait qui
+                # dise « il a fini » est la PAUSE, et elle est déjà mesurée
+                # plus bas.
+                self._dire_si_ca_dure(maintenant)
+                return
+            # LE PLAFOND NE SERT PLUS QU'AU SILENCE, et il y est un garde-fou :
+            # un message retenu alors que plus personne ne parle et que le
+            # délai ne se déclenche pas serait un défaut, pas une patience.
+            if maintenant - self._ouvert >= self.plafond_s:
+                self._sortir("le tour a atteint sa durée maximale (%.0f s)"
+                             % self.plafond_s)
+                return
             if maintenant - self._depuis + 1e-9 >= self.delai_s:
                 self._sortir("le silence a tenu %.1f s" % self.delai_s)
 
@@ -146,6 +161,7 @@ class Rassembleur:
             texte = self._attente.texte
             self._attente = None
             self._morceaux = 0
+            self._dit_ca_dure = False
             return texte
 
     @property
@@ -185,9 +201,33 @@ class Rassembleur:
                        ms_parole=int(a.ms_parole) + int(b.ms_parole),
                        audio=audio)
 
+    def _dire_si_ca_dure(self, maintenant: float) -> None:
+        """Une VAD coincée retient le message SANS FIN — il faut le voir.
+
+        C'est le prix de la règle du dessus, et il se paie en clair. Plus
+        aucune durée ne force l'envoi : si la détection de parole reste allumée
+        sur un ventilateur, une télévision ou un écho, le message attend
+        indéfiniment et l'écran ne dirait rien.
+
+        On ne le livre pas pour autant — livrer une phrase coupée en deux est
+        précisément ce qu'on vient de retirer. On le DIT, une fois, en nommant
+        les deux causes possibles : quelqu'un parle vraiment depuis longtemps,
+        ou plus rien ne rend la main. L'utilisateur, lui, sait laquelle des
+        deux il est en train de vivre.
+        """
+        if self._dit_ca_dure or maintenant - self._ouvert < self.plafond_s:
+            return
+        self._dit_ca_dure = True
+        self.journal.warning(
+            "🧩 %.0f s sans pause — le message attend toujours. Quelqu'un "
+            "parle encore, ou la détection de parole ne rend pas la main "
+            "(ventilateur, télévision, écho). Rien n'est perdu : le tour "
+            "partira à la première vraie pause.", maintenant - self._ouvert)
+
     def _sortir(self, motif: str) -> None:
         phrase, self._attente = self._attente, None
         morceaux, self._morceaux = self._morceaux, 0
+        self._dit_ca_dure = False
         if morceaux > 1:
             self.journal.info("🧩 %d morceaux en un message — %s",
                               morceaux, motif)

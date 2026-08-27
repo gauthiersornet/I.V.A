@@ -486,13 +486,15 @@ SCHEMA_CORPS: list[dict] = [
     # Le plafond garde sa raison d'être — une télévision, un écho, une VAD
     # coincée ne doivent pas retenir un message indéfiniment — mais il se règle
     # pour un HUMAIN qui explique, pas pour un morceau d'audio.
-    _c("tour_max_ms", "entier", "Durée maximale de ce qu'on accumule (ms)",
+    _c("tour_max_ms", "entier", "Au bout de combien de temps s'inquiéter (ms)",
        120000, VIF, onglet=PERIPHERIQUES, groupe="Écoute fine", avance=True,
-       aide="Combien de temps on t'écoute accumuler avant d'envoyer d'office, "
-            "même si tu n'as pas fini. Ce n'est PAS la borne de silence — "
-            "normalement c'est le silence qui déclenche l'envoi. Cette borne-ci "
-            "n'existe que contre l'emballement : une télévision, un écho, une "
-            "détection de parole restée coincée."),
+       aide="Tant que tu parles, on n'envoie RIEN — aucune durée ne coupe la "
+            "parole, et c'est le silence qui déclenche l'envoi. Cette borne-ci "
+            "ne livre donc pas : passé ce délai sans la moindre pause, elle "
+            "signale simplement qu'il se passe peut-être autre chose qu'une "
+            "longue explication — une télévision, un écho, une détection de "
+            "parole restée coincée. Rien n'est perdu : le tour partira à la "
+            "première vraie pause."),
     # LA CAPTURE FERME SUR UN SILENCE, et un silence au milieu d'une phrase
     # ressemble exactement à un silence de fin. La différence n'est pas dans le
     # signal : elle est dans ce qui vient APRÈS. Plutôt que de rallonger la

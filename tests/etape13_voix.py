@@ -1057,8 +1057,39 @@ for _i in range(1, 12):
     _t[0] = float(_i)
     _r.accueillir(_ph("encore"))
     _r.battre(parle=True)
-cas("UNE DÉTECTION DE PAROLE COINCÉE NE RETIENT PAS LE MESSAGE POUR TOUJOURS "
-    "— un ventilateur, une télévision : au-delà du plafond, ça part", _vus)
+# CE CRITÈRE EXIGEAIT L'INVERSE, ET L'UTILISATEUR L'A TRANCHÉ.
+#
+# Il demandait « au-delà du plafond, ça part ». Le plafond était donc consulté
+# AVANT la parole, et il coupait ce qu'il ne pouvait pas comprendre : deux
+# messages sont partis en pleine explication sous le motif « durée maximale
+# atteinte ».
+#
+# « Pas de limite en dure, juste on n'envoie pas tant que des chunks passent la
+# VAD. » Une borne en dur ne sait pas ce qu'elle interrompt — une explication
+# de deux minutes et une détection coincée produisent le même signal, et
+# aucune valeur ne les sépare. Livrer la moitié d'une phrase pour se protéger
+# d'un ventilateur, c'est payer le cas rare avec le cas courant.
+egal("TANT QUE LA VAD LAISSE PASSER, ON N'ENVOIE PAS — aucune durée ne passe "
+     "avant cette règle", len(_vus), 0)
+_t[0] = 400.0                                  # bien au-delà du plafond
+_r.battre(parle=False)
+egal("… et c'est la PAUSE qui livre, elle seule, aussi tard qu'elle vienne",
+     len(_vus), 1)
+
+# ON NE RETIRE PAS LE GARDE-FOU SANS RENDRE SON CAS VISIBLE. Plus aucune durée
+# ne force l'envoi : si la détection reste allumée sur un ventilateur, le
+# message attend sans fin. On ne le livre pas — livrer une phrase coupée est
+# précisément ce qu'on vient de retirer — on le DIT, une fois.
+_src_ra = (RACINE / "core" / "voix" / "rassemblement.py").read_text(
+    encoding="utf-8")
+cas("une VAD coincée se DIT, puisqu'elle ne se livre plus",
+    "_dire_si_ca_dure" in _src_ra and "journal.warning" in _src_ra)
+cas("… une seule fois, sans quoi le fil serait noyé",
+    "_dit_ca_dure" in _src_ra and _src_ra.count("_dit_ca_dure = False") >= 3)
+cas("… en nommant les deux causes, qu'aucune mesure ne sépare",
+    "ventilateur" in _src_ra and "parle encore" in _src_ra)
+cas("… et en disant que RIEN N'EST PERDU — sans quoi on croirait le tour jeté",
+    "Rien n'est perdu" in _src_ra)
 
 # ============================================================================
 # UN SEGMENT N'EST PAS UN TOUR — et les confondre coupait la parole.
@@ -1216,4 +1247,4 @@ if _echecs:
         print(f"   – {t}")
     sys.exit(1)
 print("✓ L'écoute : le pré-roll tient, la zone grise se tranche par Whisper, "
-      "et la patience est bornée.")
+      "et l'on n'envoie pas tant que ça parle.")
