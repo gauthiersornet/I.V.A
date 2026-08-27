@@ -113,6 +113,26 @@ cas("③ ce que le CORPS pose de lui-même : `ai.actif` n'est montré par aucun 
 cas("… et cette troisième source vient d'une `Config` NEUVE, pas d'une liste "
     "recopiée", "ai.actif" in dict(inv.feuilles(cf.Config().arbre)))
 
+# LA SOURCE ② DESCEND D'UN CRAN : les réglages du mod, pas que son
+# interrupteur. Elle n'ajoutait que `{espace}.{nom}.actif`. La configuration
+# d'un mod n'était donc « connue » que par le PANNEAU — qui ne montre que le
+# connecteur SÉLECTIONNÉ. Les sept réglages de Copilot, tous déclarés à son
+# manifeste, passaient pour morts dès qu'on travaillait avec Claude.
+#
+# Et c'est l'erreur chère des deux : une clé morte oubliée ne fait rien ; une
+# clé VIVANTE annoncée morte invite à supprimer un réglage qui marche.
+_mods = [e for e in _registre.entrees.values()
+         if getattr(e.manifeste, "config", None)]
+cas("② les réglages DÉCLARÉS par un mod sont connus, pas seulement son "
+    "interrupteur",
+    all(f"{e.espace}.{e.nom}.config.{c['cle']}" in _su
+        for e in _mods for c in e.manifeste.config if c.get("cle")),
+    detail=str(sorted(_su)[:6]))
+cas("… et on le demande au MANIFESTE, pas à l'instance — un mod dont la "
+    "dépendance manque est justement celui dont les réglages se font jeter",
+    "entree.manifeste" in (RACINE / "core" / "inventaire.py").read_text(
+        encoding="utf-8").split('.nom}.actif")')[1][:1600])
+
 
 # ============================================================================
 print()

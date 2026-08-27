@@ -83,6 +83,26 @@ def connues(panneau, registre) -> set:
     #    oublierait le mod ajouté demain.
     for entree in getattr(registre, "entrees", {}).values():
         su.add(f"{entree.espace}.{entree.nom}.actif")
+        # ET LES RÉGLAGES QUE SON MANIFESTE DÉCLARE, pas seulement son
+        # interrupteur. Sans cette ligne, la configuration d'un mod n'était
+        # « connue » que par le PANNEAU — qui ne montre que le connecteur
+        # SÉLECTIONNÉ. Les sept réglages de Copilot, tous déclarés à son
+        # manifeste et tous relus le jour où on le rebranche, étaient donc
+        # rapportés comme des clés mortes dès qu'on travaillait avec Claude.
+        #
+        # C'EST L'ERREUR QUI COÛTE LE PLUS CHER DES DEUX. Une clé morte
+        # oubliée ne fait rien ; une clé VIVANTE annoncée morte invite à
+        # supprimer un réglage qui marche — et l'on ne s'en aperçoit qu'en
+        # rebranchant le mod, des semaines plus tard, sans plus savoir ce
+        # qu'on avait effacé.
+        #
+        # On le demande au manifeste, jamais à l'instance : un mod dont la
+        # dépendance manque n'a pas d'instance, et c'est précisément celui
+        # dont les réglages risquent le plus de se faire jeter.
+        for champ in getattr(entree.manifeste, "config", None) or []:
+            cle = champ.get("cle") if isinstance(champ, dict) else None
+            if cle:
+                su.add(f"{entree.espace}.{entree.nom}.config.{cle}")
     # ③ CE QUE LE CORPS POSE DE LUI-MÊME. Une `Config` neuve porte déjà les
     #    défauts du corps et le squelette — `ai.actif` en fait partie, et aucun
     #    champ ne le montre. **Elle porte aussi la FORME de chaque table** :
