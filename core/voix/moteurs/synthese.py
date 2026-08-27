@@ -28,6 +28,7 @@ import os
 from pathlib import Path
 from typing import Optional
 
+from core.racine import racine_installation
 from core.voix import moteurs as mt
 
 logger = logging.getLogger("core.voix.moteurs.synthese")
@@ -60,7 +61,7 @@ def voix_kokoro_en_cache(racine: Optional[Path] = None) -> list[str]:
     montage aurait ignoré la voix téléchargée entre-temps — le défaut que
     `postcommand` corrige déjà pour les micros.
     """
-    base = Path(racine) if racine else Path(__file__).resolve().parents[3]
+    base = Path(racine) if racine else racine_installation()
     caches, vus = [], set()
     for candidat in (os.environ.get("HF_HUB_CACHE"), os.environ.get("HF_HOME"),
                      base / "models" / "huggingface",

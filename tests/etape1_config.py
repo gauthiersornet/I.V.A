@@ -1180,53 +1180,102 @@ for _cle in MODELES_RELEVES:
         bool(_champs_poste[_cle].options),
         detail=f"{_champs_poste[_cle].options}")
 
-_ailleurs = cf.Config({"core": {"whisper_path": "D:\\modeles\\whisper-large"}},
-                      racine=RACINE)
+# « AILLEURS » VEUT DIRE QUELQUE PART, et la distinction manquait.
+#
+# Ce banc éprouvait le cas avec `D:\modeles\whisper-large` — un chemin qui
+# n'existe sur aucun poste. Il prouvait donc l'injection, pas le scénario : un
+# modèle rangé ailleurs est un modèle qui EXISTE, simplement hors des dossiers
+# relevés. Mesuré sur le premier paquet, l'autre moitié du cas fait du dégât :
+# `models/whisper-fast-turbo` réglé, jamais posé, et la liste déroulante
+# l'offrait comme les autres — alors que le moteur refuse au chargement.
+_AILLEURS = str(Path(tempfile.gettempdir()) / "iva-modeles-hors-installation")
+Path(_AILLEURS).mkdir(exist_ok=True)
+_ailleurs = cf.Config({"core": {"whisper_path": _AILLEURS}}, racine=RACINE)
 _p_ailleurs = pn.construire(_SansMod(), _ailleurs)
 _whisper = next(ch for ch in _p_ailleurs.champs() if ch.cle == "whisper_path")
-cas("UN MODÈLE RANGÉ AILLEURS RESTE DANS SA LISTE — il n'est dans aucun "
-    "relevé, et sans cette injection le champ s'afficherait vide, "
-    "« Enregistrer » écrirait \"\", et le réglage disparaîtrait en silence",
-    "D:\\modeles\\whisper-large" in _whisper.options,
-    detail=f"{_whisper.options}")
+cas("UN MODÈLE RANGÉ AILLEURS MAIS BIEN POSÉ RESTE DANS SA LISTE — il n'est "
+    "dans aucun relevé, et on peut pourtant le choisir : il est là",
+    _AILLEURS in _whisper.options, detail=f"{_whisper.options}")
+
+_ABSENT = "models/whisper-fast-turbo"           # réglé sur le poste, pas posé
+_nulle_part = cf.Config({"core": {"whisper_path": _ABSENT}}, racine=RACINE / "x")
+_p_absent = pn.construire(_SansMod(), _nulle_part)
+_w_absent = next(ch for ch in _p_absent.champs() if ch.cle == "whisper_path")
+cas("… mais celui qui n'est NULLE PART n'est pas offert : une liste montre ce "
+    "qu'on peut CHOISIR, et proposer un dossier absent promet ce que le "
+    "chargement refusera — « le modèle Whisper est absent de … »",
+    _ABSENT not in _w_absent.options, detail=f"{_w_absent.options}")
+cas("… et l'écran le DIT au lieu de le taire : sans le motif, un déroulé qui "
+    "ne contient plus sa valeur se lit comme un relevé incomplet",
+    pn.MARQUE_INTROUVABLE in _w_absent.aide, detail=_w_absent.aide[-120:])
+cas("… la valeur reste AFFICHÉE dans le champ : la retirer du choix ne doit "
+    "pas la retirer du réglage", _w_absent.valeur == _ABSENT,
+    detail=f"{_w_absent.valeur!r}")
+cas("… et le champ PORTE la marque, pour que l'écran la colle à la valeur : "
+    "un déroulé fermé montre sinon un modèle qui n'existe pas, exactement "
+    "comme s'il était en place", _w_absent.absent)
+
+# UN DOSSIER QUI EXISTE N'EST PAS UN MODÈLE — et c'était le trou.
+#
+# La garde jugeait sur `exists()`. Or `modeles.transcription()` n'offre un
+# dossier que s'il contient un `model.bin` : une copie interrompue, un dossier
+# créé à la main, et l'on obtient un `models/whisper-fast-x` parfaitement
+# existant que la liste refuse à juste titre — sans que rien n'explique l'écart.
+#
+# La règle qui remplace : sous l'installation, c'est le RELEVÉ qui fait foi (il
+# a balayé la totalité) ; hors d'elle, on ne peut que constater l'existence.
+_vide = Path(tempfile.mkdtemp()) / "poste"
+(_vide / "models" / "whisper-fast-x").mkdir(parents=True)
+_ch_vide = pn.Champ(cle="whisper_path", type="choix", libelle="",
+                    valeur="models/whisper-fast-x",
+                    chemin="core.whisper_path")
+cas("un dossier qui EXISTE mais que le relevé refuse est signalé absent : "
+    "sinon la ligne se lit comme un modèle en place",
+    pn.dire_si_introuvable(_ch_vide, [], _vide))
+_ch_ailleurs = pn.Champ(cle="whisper_path", type="choix", libelle="",
+                        valeur=str(_vide / "models" / "whisper-fast-x"),
+                        chemin="core.whisper_path")
+cas("… mais un chemin HORS de l'installation n'est pas jugé par le relevé, qui "
+    "ne balaie pas là-bas : son existence est tout ce qu'on peut vérifier",
+    not pn.dire_si_introuvable(_ch_ailleurs, [], _vide))
 
 
 def _comme_un_deroule_en_lecture_seule(panneau) -> dict:
-    """Ce qu'un déroulé en LECTURE SEULE peut rendre : SES OPTIONS, rien
-    d'autre.
+    """Ce qu'un déroulé en LECTURE SEULE rend — **mesuré, plus supposé.**
 
-    C'est la règle du rendu (`state="readonly"` dès qu'il y a des options) : une
-    valeur qui ne figure pas dans la liste ne peut plus être désignée, donc plus
-    être réenregistrée. Collecter la valeur du modèle plutôt que celle du widget
-    prouverait que la collecte est fidèle, pas que le réglage survit — et c'est
-    la survie qui est en jeu.
+    Ce banc modélisait la perte ainsi : « une valeur qui ne figure pas dans la
+    liste ne peut plus être désignée, donc plus être réenregistrée », et
+    blanchissait toute valeur hors options. Mesuré sur un vrai widget :
+
+        values           = ('models/whisper-fast-base',)
+        StringVar.get()  = 'models/whisper-fast-turbo'
+        combo.get()      = 'models/whisper-fast-turbo'   ← hors liste, et rendu
+        … conservé après un changement de `values`, ce que fait `postcommand`
+
+    Un `Combobox` en lecture seule AFFICHE et REND ce que porte sa variable ; la
+    liste ne contraint que ce qu'on peut PRENDRE. Le modèle pessimiste inventait
+    donc une perte — et il interdisait la seule correction juste : n'offrir que
+    ce qui est posé.
+
+    Ce qui reste vrai, et que ce banc garde : ce qu'on n'offre pas ne peut plus
+    être RECHOISI après en avoir changé. C'est un inconfort, pas une disparition
+    silencieuse — et pour un dossier absent, c'est le bon inconfort.
     """
-    saisie = {}
-    for ch in panneau.champs():
-        v = ch.valeur
-        if ch.type == "choix" and ch.options and v not in ch.options:
-            v = ""
-        saisie[ch.chemin] = v
-    return saisie
+    return {ch.chemin: ch.valeur for ch in panneau.champs()}
 
 
 _sortie, _ = pn.collecter(_p_ailleurs,
                           _comme_un_deroule_en_lecture_seule(_p_ailleurs))
 egal("… et il ressort INTACT d'un « Enregistrer » : c'est là que la perte "
      "avait lieu, et elle ne laissait aucune trace",
-     _sortie.get("core.whisper_path"), "D:\\modeles\\whisper-large")
+     _sortie.get("core.whisper_path"), _AILLEURS)
 
-_orphelin = pn.Panneau(blocs=[pn.Bloc(
-    id="essai", titre="essai", onglet=cf.PERIPHERIQUES, actif=True,
-    champs=[pn.Champ(cle="whisper_path", type="choix", libelle="",
-                     valeur="D:\\modeles\\whisper-large",
-                     chemin="core.whisper_path",
-                     options=["models/whisper-fast-base"])])])
-egal("… et la simulation MORD : la même valeur, laissée hors de sa liste, "
-     "ressort vide — c'est exactement le réglage qui disparaissait",
-     pn.collecter(_orphelin,
-                  _comme_un_deroule_en_lecture_seule(_orphelin))[0]
-     .get("core.whisper_path"), "")
+_sortie_absent, _ = pn.collecter(
+    _p_absent, _comme_un_deroule_en_lecture_seule(_p_absent))
+egal("… Y COMPRIS le dossier absent, qu'on vient de retirer de la liste : on "
+     "le retire du CHOIX, jamais du FICHIER — sinon ouvrir l'onglet pour "
+     "corriger un chemin suffirait à l'effacer",
+     _sortie_absent.get("core.whisper_path"), _ABSENT)
 
 cas("un micro DÉBRANCHÉ est protégé par la même règle — son nom n'est plus "
     "énuméré, et c'est pourtant lui qu'il faut retrouver au rebranchement, "

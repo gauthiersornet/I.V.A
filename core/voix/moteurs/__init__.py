@@ -43,8 +43,12 @@ from __future__ import annotations
 import logging
 import os
 from abc import ABC, abstractmethod
-from pathlib import Path
 from typing import Any, Iterator, Optional, Sequence
+
+# Une seule définition de la racine, et surtout une seule qui tienne quand le
+# corps est packagé : là, `__file__` désigne une entrée dépliée dans un dossier
+# temporaire, et les caches seraient partis avec lui à la fermeture.
+from core.racine import racine_installation
 
 logger = logging.getLogger("core.voix.moteurs")
 
@@ -65,7 +69,7 @@ def _poser_environnement() -> None:
     l'utilisateur suit la personne, pas le poste — on le retrouve sur une
     machine où l'on croyait n'avoir rien mis.
     """
-    racine = Path(__file__).resolve().parents[3]
+    racine = racine_installation()
     for var, valeur in (("HF_HOME", racine / "models" / "huggingface"),
                         ("TTS_HOME", racine / "models" / "tts")):
         os.environ.setdefault(var, str(valeur))

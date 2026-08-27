@@ -47,23 +47,18 @@ import logging
 from pathlib import Path
 from typing import Optional
 
+# LA RACINE N'EST PLUS DÉDUITE ICI. Elle l'était de la place de ce fichier —
+# `parents[1]` — et trois autres endroits la déduisaient de la leur, à d'autres
+# profondeurs. Packagée, aucune des quatre ne tombait juste. Une seule
+# définition, dans `core/racine.py`, et ce nom reste exporté d'ici : les
+# appelants n'ont pas à savoir que la réponse a déménagé.
+from core.racine import racine_installation
+
 logger = logging.getLogger("core.modeles")
 
 # Le rangement du dépôt (`docs/architecture_modulaire.md`) : les modèles sous
 # `models/`, les extraits de voix sous le dossier des empreintes.
 MODELES, VOIX = "models", "mes_voix"
-
-
-def racine_installation() -> Path:
-    """La racine, déduite de la place de ce fichier — `core/` en est le fils.
-
-    Le relevé sert aussi AVANT qu'une configuration existe (premier démarrage,
-    banc lancé à sec) ; exiger un `Config` pour lister un dossier ferait
-    dépendre l'écran de réglages de ce qu'il est justement en train de régler.
-    Quand un `Config` est là, c'est SA racine qui prime : elle sait où
-    l'installation se trouve, y compris lancée depuis un autre répertoire.
-    """
-    return Path(__file__).resolve().parents[1]
 
 
 def _racine(cfg=None) -> Path:

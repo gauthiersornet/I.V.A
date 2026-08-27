@@ -108,11 +108,12 @@ Bons points de départ : [`bartowski`](https://huggingface.co/bartowski) ou
 [`Qwen`](https://huggingface.co/Qwen) sur HuggingFace — prendre une
 quantification `Q4_K_M` pour un poste sans grosse carte.
 
-### `refs/` — références audio
-
-Engendrées **par l'application** au premier calibrage : timbre de
-référence de la voix de synthèse, échantillon d'écho, référence utilisateur.
-Rien à télécharger, rien à versionner.
+> **Il n'y a plus de `refs/`.** Ce paragraphe décrivait un dossier « engendré
+> par l'application au premier calibrage » — plus une ligne du corps ne
+> l'écrivait ni ne le lisait. Les extraits de voix vivent sous le dossier des
+> empreintes (`core.voices_dir`, `mes_voix/` par défaut), et l'assistant
+> réapprend son propre timbre à chaque annonce d'ouverture, tel que le micro
+> l'entend — ce qui vaut mieux qu'un enregistrement pris sur la sortie propre.
 
 ---
 

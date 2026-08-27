@@ -28,18 +28,58 @@ from core.voix import moteurs as mt
 logger = logging.getLogger("core.voix.moteurs.transcription")
 
 
+DEFAUT = "models/whisper-fast-base"
+
+
+def dossier_du_modele(cfg) -> Path:
+    """Le DOSSIER à ouvrir, résolu et vérifié. Lève s'il n'est pas là.
+
+    Deux fautes tenaient dans la ligne qu'elle remplace, et elles se
+    rejoignaient sur le même dégât : **charger un autre modèle que celui que
+    l'écran affiche.**
+
+    ① **Le chemin se résolvait contre le RÉPERTOIRE COURANT.** `models/
+    whisper-fast-turbo` est relatif ; `Path(...).is_dir()` et `WhisperModel(...)`
+    le cherchent donc là d'où l'on a lancé le programme, pas là où
+    l'installation se trouve. Lancé depuis le dépôt, cela tombait juste par
+    coïncidence. Depuis un raccourci — « Démarrer dans » vaut ce qu'il veut — ou
+    depuis un exécutable posé ailleurs, cela ne désigne plus rien. Toute la
+    configuration se résout contre la racine (`Config.chemin_absolu`, § 11.2) ;
+    ce chargeur était le seul à ne pas le faire.
+
+    ② **Un dossier introuvable ne devenait une erreur que HORS LIGNE.** La case
+    décochée, la chaîne partait telle quelle à `WhisperModel`, qui n'y voit pas
+    un chemin manquant mais un IDENTIFIANT DE DÉPÔT : il serait allé chercher au
+    loin quelque chose portant à peu près ce nom. L'écran aurait affiché
+    `models/whisper-fast-turbo`, le journal aussi, et un tout autre modèle
+    aurait transcrit. « Travailler hors ligne » veut dire « ne télécharge rien »
+    — jamais « accepte de charger autre chose ». La garde ne dépend donc plus
+    d'elle.
+
+    Ce que cela retire : désigner un modèle par son identifiant HuggingFace
+    plutôt que par un dossier. Personne ne le faisait — la liste déroulante ne
+    propose que des dossiers posés, et le défaut en est un.
+    """
+    brut = str(cfg.lire("core.whisper_path", DEFAUT) or DEFAUT)
+    dossier = cfg.chemin_absolu("core.whisper_path") if hasattr(
+        cfg, "chemin_absolu") else None
+    dossier = Path(dossier) if dossier else Path(brut)
+    if not dossier.is_dir():
+        raise FileNotFoundError(
+            f"le modèle Whisper est absent de « {dossier} » (réglé : "
+            f"« {brut} »). Il se pose à la main : rien n'est téléchargé en "
+            "silence, et rien d'autre n'est chargé à sa place.")
+    return dossier
+
+
 class Whisper(mt.Transcription):
     nom = "faster-whisper"
 
     def __init__(self, cfg, journal: Optional[logging.Logger] = None):
         from faster_whisper import WhisperModel
         self.journal = journal or logger
-        chemin = str(cfg.lire("core.whisper_path", "models/whisper-fast-base"))
-        if not Path(chemin).is_dir() and bool(
-                cfg.lire("core.offline_models", True)):
-            raise FileNotFoundError(
-                f"le modèle Whisper est absent de « {chemin} ». Il se pose à "
-                "la main : rien n'est téléchargé en silence.")
+        dossier = dossier_du_modele(cfg)
+        chemin = str(dossier)
         materiel, calcul = _materiel()
         self.model = WhisperModel(chemin, device=materiel, compute_type=calcul)
         self.langue = str(cfg.lire("core.language", "fr") or "fr")
@@ -58,9 +98,30 @@ class Whisper(mt.Transcription):
         # poste — rabattait donc le faisceau à 1 et perdait la précision que
         # l'archive déclare gratuite. Et cela écrasait en silence le réglage
         # voisin : on posait 5, on ne l'obtenait jamais (invariant 8).
-        self.faisceau = max(1, int(cfg.lire("core.stt_beam_size", 5) or 5))
+        #
+        # ET IL SE RELIT À CHAQUE PHRASE, parce qu'il est déclaré « vif ».
+        # Recopié ici, il gardait celui du jour où la session s'est ouverte :
+        # l'écran promettait « s'applique tout de suite », le réglage se posait,
+        # se sauvegardait — et le décodage continuait au faisceau du démarrage.
+        # C'est gratuit : `beam_size` est un paramètre de `transcribe()`, pas du
+        # chargement du modèle. (La LANGUE, elle, est bien recopiée : Kokoro
+        # charge son gabarit avec, d'où son régime « redémarrage ».)
+        self.cfg = cfg
+        # LE CHEMIN ENTIER, PAS LE NOM DU DOSSIER. « whisper-fast-turbo » ne
+        # prouve rien : il y en a un dans l'installation, un autre à côté de
+        # l'exécutable, un troisième dans un cache. Quand on cherche pourquoi la
+        # transcription n'est pas celle qu'on attend, la seule ligne utile est
+        # celle qui dit QUEL dossier a été ouvert.
         self.journal.info("🎧 Whisper chargé (%s, %s, faisceau %d)",
-                          Path(chemin).name, calcul, self.faisceau)
+                          dossier, calcul, self.faisceau)
+
+    @property
+    def faisceau(self) -> int:
+        """Relu à CHAQUE phrase — le réglage est déclaré « vif » (§ 6.3)."""
+        try:
+            return max(1, int(self.cfg.lire("core.stt_beam_size", 5) or 5))
+        except (TypeError, ValueError):
+            return 5
 
     def transcrire(self, audio, amorce: str = "") -> str:
         """Exactement l'appel de la version archivée, et rien de plus.

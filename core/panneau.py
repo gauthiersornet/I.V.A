@@ -45,6 +45,7 @@ from typing import Any, Optional, Sequence
 
 from core import contrats as ct
 from core import config as cf
+from core import racine as rc
 from core.manifeste import Droit
 
 logger = logging.getLogger("core.panneau")
@@ -94,6 +95,12 @@ class Champ:
     # Ce que le BOUTON doit dire. Vide = le libellé ordinaire. Il change quand
     # le fichier n'est pas encore là : on ne règle pas ce qui n'existe pas.
     action: str = ""
+    # LA VALEUR RÉGLÉE N'EST NULLE PART SUR LE DISQUE. Elle reste affichée — la
+    # retirer serait la perdre — mais un déroulé FERMÉ montre alors un modèle
+    # qui n'existe pas, exactement comme s'il était en place. L'écran doit le
+    # marquer À CÔTÉ de la valeur : l'aide, sous le champ, ne saute pas aux
+    # yeux de qui regarde la ligne. Posé par `dire_si_introuvable`.
+    absent: bool = False
 
     @property
     def a_creer(self) -> bool:
@@ -258,6 +265,78 @@ class Panneau:
 DECISIONS = list(ct.DECISIONS)
 
 
+# CE QU'ON AJOUTE À L'AIDE quand la valeur réglée ne se trouve nulle part. Le
+# marqueur sert à la RETIRER au relevé suivant : sans lui, chaque ⟳ empilerait
+# un avertissement de plus, et le dernier ne vaudrait pas mieux que le premier.
+MARQUE_INTROUVABLE = "⚠ introuvable :"
+
+
+def dire_si_introuvable(champ: Champ, releves: Sequence,
+                        racine=None) -> bool:
+    """La valeur réglée est-elle POSÉE ? Sinon l'écran le dit. Rend l'absence.
+
+    `injecter_valeur_courante` garde la valeur écrite dans la liste, et elle a
+    raison — la perdre serait pire. Mais elle mettait ainsi sur le même rang
+    deux situations que rien ne distinguait plus à l'écran :
+
+      • un modèle rangé AILLEURS — `D:\\modeles\\whisper-large` — qu'aucun
+        relevé ne voit et qui marche parfaitement ;
+      • un modèle qui n'est NULLE PART, parce qu'on a déplacé l'installation,
+        copié à côté de l'exécutable la moitié de `models/`, ou renommé un
+        dossier.
+
+    Mesuré sur le premier paquet : `models/whisper-fast-turbo` réglé, absent du
+    disque, et la liste déroulante l'offrait comme les autres. Le moteur, lui,
+    refuse au démarrage — `transcription.py` lève « le modèle Whisper est
+    absent de … » — donc l'écran promettait ce que le chargement allait refuser.
+
+    **L'appelant retire alors la valeur des choix ; elle reste AFFICHÉE.** Ce
+    n'est pas la perte que la fonction voisine documente, et c'est mesuré : un
+    `Combobox` en lecture seule montre et rend ce que porte sa variable — la
+    liste ne contraint que ce qu'on peut PRENDRE (voir la mesure écrite dans
+    `tests/etape1_config.py`). Le réglage survit donc à « Enregistrer » ; ce
+    qu'on perd est seulement la possibilité de le RECHOISIR après en avoir
+    changé, ce qui est exactement le bon inconfort pour un dossier absent.
+
+    On ne décore pas l'entrée elle-même : c'est cette chaîne-là qui serait
+    réécrite dans le fichier au premier « Enregistrer ».
+
+    Le chemin relatif se résout comme partout ailleurs : contre la racine de la
+    configuration, et à défaut contre celle de l'installation (§ 4.4).
+    """
+    valeur = champ.valeur
+    base = champ.aide.split(f"\n\n{MARQUE_INTROUVABLE}")[0]
+    absent = False
+    if isinstance(valeur, str) and valeur.strip() and valeur != champ.attente \
+            and valeur not in list(releves):
+        chemin = Path(valeur)
+        if chemin.is_absolute():
+            # RANGÉ HORS DE L'INSTALLATION : le relevé ne balaie pas là-bas, et
+            # son silence ne prouve rien. Son existence est tout ce qu'on peut
+            # vérifier — et c'est le cas légitime du modèle posé sur un autre
+            # disque.
+            absent = not chemin.exists()
+        else:
+            # SOUS L'INSTALLATION : le relevé, lui, l'a balayée en entier. S'il
+            # ne rend pas cette valeur, elle n'est pas utilisable — et
+            # `exists()` ne suffit pas à le dire.
+            #
+            # Mesuré : `transcription()` n'offre un dossier que s'il contient un
+            # `model.bin`. Un `models/whisper-fast-turbo` vide — une copie
+            # interrompue, un dossier créé à la main — existe donc parfaitement
+            # tout en étant inutilisable. Juger sur l'existence rendait ce
+            # cas-là muet : la valeur s'affichait, la liste ne la proposait pas,
+            # et rien n'expliquait l'écart.
+            absent = True
+    champ.aide = (f"{base}\n\n{MARQUE_INTROUVABLE} « {valeur} » est réglé mais "
+                  "n'est posé nulle part sur ce poste — la liste ne propose "
+                  "donc que ce qui est là. Le réglage est conservé tel quel ; "
+                  "le moteur refusera de démarrer tant que ce dossier "
+                  "manque.") if absent else base
+    champ.absent = absent
+    return absent
+
+
 def injecter_valeur_courante(champ: Champ, options: Sequence) -> list:
     """La valeur ÉCRITE figure TOUJOURS dans sa liste — sinon elle se perd.
 
@@ -310,10 +389,26 @@ def _relever_dynamiques(bloc, config=None) -> None:
         if not champ.dynamique or champ.options:
             continue
         releve = per.rafraichir(champ.cle)
+        # SUR LE DISQUE OU DÉBRANCHABLE — la question n'a de sens que pour le
+        # premier. Un micro absent du relevé est un micro DÉBRANCHÉ : on garde
+        # son nom pour le retrouver au rebranchement, et le chercher sur le
+        # disque n'aurait aucun sens — « Microphone (PRO X Wireless) » n'est
+        # pas un chemin, et l'avertissement serait un faux à chaque démarrage.
+        du_disque = releve is None
         if releve is None:
             releve = md.rafraichir(champ.cle, config)
         if releve:
-            champ.options = injecter_valeur_courante(champ, releve[0])
+            # LA LISTE N'OFFRE QUE CE QUI EST POSÉ. Un modèle rangé ailleurs y
+            # entre quand même — il EXISTE, on peut le choisir ; un modèle qui
+            # n'est nulle part n'y entre pas, et l'aide dit pourquoi. Il reste
+            # AFFICHÉ : la liste déroulante ne contraint que ce qu'on peut
+            # prendre, pas ce que le champ montre, donc la valeur réglée n'est
+            # pas perdue et « Enregistrer » ne la remplace pas par du vide.
+            if du_disque and dire_si_introuvable(
+                    champ, releve[0], getattr(config, "racine", None)):
+                champ.options = list(releve[0])
+            else:
+                champ.options = injecter_valeur_courante(champ, releve[0])
             if not champ.valeur and releve[1]:
                 champ.valeur = releve[1]
 

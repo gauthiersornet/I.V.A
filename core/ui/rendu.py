@@ -213,6 +213,9 @@ class RenduPanneau:
         # remplissait le MODÈLE et jamais le widget : la valeur courante
         # s'affichait, et il n'y avait rien à dérouler.
         self._combos: dict[str, object] = {}
+        # L'étiquette « absent du poste », par chemin. Elle vit avec les relevés
+        # — voir `_marquer_absence`.
+        self._alertes: dict[str, object] = {}
         # Les vumètres, par chemin — la fenêtre leur pousse le niveau.
         self._jauges: dict[str, object] = {}
         self._sur_bascule = sur_bascule
@@ -531,6 +534,22 @@ class RenduPanneau:
                 pass
         self._peindre_marque(chemin)
 
+    def _marquer_absence(self, champ: pn.Champ) -> None:
+        """Colle « absent du poste » à côté de la valeur, ou l'enlève.
+
+        Ne lève jamais : une étiquette est du confort, et la faire tomber
+        emporterait le rendu de tout l'onglet avec elle.
+        """
+        etiquette = self._alertes.get(champ.chemin)
+        if etiquette is None:
+            return
+        try:
+            etiquette.configure(
+                text="⚠ absent du poste" if getattr(champ, "absent", False)
+                else "")
+        except Exception as e:                                # noqa: BLE001
+            self.journal.debug("🖥️  %s : marque d'absence (%s)", champ.cle, e)
+
     def _champ(self, cadre, champ: pn.Champ) -> None:
         marque = MARQUE_REGIME.get(champ.regime, "")
         etiquette = f"{champ.libelle} {marque}".strip()
@@ -603,6 +622,21 @@ class RenduPanneau:
                 ttk.Button(f, text="⟳", width=3,
                            command=lambda c=champ: self._rafraichir(c)
                            ).pack(side="left", padx=2)
+            # LE DÉROULÉ FERMÉ NE DIT PAS S'IL Y A QUELQUE CHOSE DERRIÈRE.
+            #
+            # Un réglage introuvable reste AFFICHÉ — le retirer serait le
+            # perdre — mais la ligne se lit alors exactement comme celle d'un
+            # modèle en place : `models/whisper-fast-turbo`, l'air parfaitement
+            # normal, et il faut dérouler la liste pour découvrir qu'il n'y est
+            # pas. L'aide, sous le champ, arrive trop tard : on ne la lit que
+            # lorsqu'on cherche déjà.
+            #
+            # L'étiquette est donc COLLÉE à la valeur, et elle vit : le ⟳ la
+            # pose ou la retire selon ce qui est sur le disque à cet instant.
+            alerte = ttk.Label(f, text="", style="Alerte.TLabel")
+            alerte.pack(side="left", padx=(6, 0))
+            self._alertes[champ.chemin] = alerte
+            self._marquer_absence(champ)
             if champ.essayable:
                 # L'ESSAI PORTE SUR CE QUI EST AFFICHÉ, pas sur le fichier :
                 # c'est au moment où l'on vient de changer d'appareil qu'on
@@ -845,6 +879,11 @@ class RenduPanneau:
                                  champ.cle, e)
             return
         if not options:
+            # LA MARQUE SE REPEINT QUAND MÊME. Un relevé vide est justement le
+            # cas où le champ affiche une valeur que rien ne propose : sortir
+            # d'ici sans repeindre laissait l'étiquette dans l'état du montage,
+            # donc absente au moment où elle sert le plus.
+            self._marquer_absence(champ)
             self.journal.info("🖥️  %s : le relevé n'a rien rendu", champ.cle)
             return
         champ.options = list(options)
@@ -858,6 +897,10 @@ class RenduPanneau:
             except Exception as e:                            # noqa: BLE001
                 self.journal.debug("🖥️  %s : liste non posée (%s)",
                                    champ.cle, e)
+        # L'ÉTIQUETTE SUIT LE RELEVÉ. Poser le dossier manquant puis cliquer ⟳
+        # doit la faire disparaître — une alerte qui reste après la correction
+        # apprend à ne plus la lire.
+        self._marquer_absence(champ)
         var = self._vars.get(champ.chemin)
         if var is None or not courant:
             return

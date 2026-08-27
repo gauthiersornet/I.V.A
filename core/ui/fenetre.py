@@ -58,6 +58,7 @@ from core.porte import validation as vd
 from core.porte.questions import (ANNONCE, ARBITRAGE, EMBARQUEMENT,
                                   FileQuestions, Question)
 from core import cible as cb
+from core import racine as rc
 from core import sources as src
 from core import relance as rl
 from core.registre import DROITS_CORPS, Registre
@@ -1348,14 +1349,29 @@ class Fenetre(tk.Tk):
         # cherchait la panne du côté des modèles.
         propre, quoi, sans = (per.rafraichir(champ.cle), "appareil(s)",
                               "(sounddevice absent ?)")
+        du_disque = propre is None
         if propre is None:
             propre = md.rafraichir(champ.cle, self.config_)
             quoi, sans = "modèle(s)", "(rien de posé sous models/ ?)"
         if propre is not None:
-            options, courant = propre
+            releves, courant = propre
+            # LA LISTE N'OFFRE QUE CE QUI EST POSÉ — et l'on DIT ce qui manque.
+            # Le ⟳ est le geste de qui vient de poser, ou de retirer, un
+            # dossier : c'est là qu'on veut l'apprendre, pas au prochain
+            # démarrage quand le moteur refusera de charger.
+            #
+            # **La question se pose sur le relevé BRUT** : `injecter_valeur_
+            # courante` y ajoute la valeur réglée, donc l'y chercher ensuite la
+            # trouverait toujours et l'avertissement ne partirait jamais.
+            if du_disque and pn.dire_si_introuvable(
+                    champ, releves, getattr(self.config_, "racine", None)):
+                self._dire(f"⟳ {champ.libelle} : {len(releves)} {quoi} — mais "
+                           f"« {champ.valeur} », qui est réglé, n'est posé "
+                           f"nulle part : le moteur refusera de démarrer")
+                return list(releves), courant
             # La valeur réglée ne doit pas disparaître parce qu'elle n'a pas
             # été relevée : un modèle rangé ailleurs, un micro débranché.
-            options = pn.injecter_valeur_courante(champ, options)
+            options = pn.injecter_valeur_courante(champ, releves)
             self._dire(f"⟳ {champ.libelle} : {len(options)} {quoi}"
                        if options else
                        f"⟳ {champ.libelle} : rien de relevé {sans}")
@@ -3365,11 +3381,62 @@ def montrer_config(racine: Path) -> int:
 
 def main(argv: Optional[list] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    racine = Path(__file__).resolve().parent.parent.parent
-    if any(a in MONTRER_CONFIG for a in args):
+    racine = rc.racine_installation()
+    montrer = any(a in MONTRER_CONFIG for a in args)
+    # LA SORTIE D'UN EXÉCUTABLE N'EST PAS CELLE D'UN TERMINAL. Mesuré au
+    # premier paquet : `--montrer-config` est mort sur son PROPRE rapport —
+    # `UnicodeEncodeError: '⟳'` — parce que la console d'un binaire
+    # Windows encode en cp1252. L'outil qu'on demande à quelqu'un de lancer
+    # quand plus rien ne marche tombait donc, et sur un caractère de décor.
+    # `errors="replace"` plutôt qu'un flux strict : un rapport avec un « ? » à
+    # la place d'une flèche se lit encore, une trace d'encodage ne dit rien.
+    for _flux in (sys.stdout, sys.stderr):
+        try:
+            _flux.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError, OSError):
+            # Fenêtré, `sys.stdout` vaut `None` : il n'y a rien à régler.
+            pass
+    # LE JOURNAL S'OUVRE AVANT LA DÉCOUVERTE, et plus bas pour le rapport.
+    # `--montrer-config` s'imprime sur la sortie standard et se colle à
+    # quelqu'un pour qu'il aide : y déverser les lignes d'information de tout
+    # le chargement noierait ce qu'on lui demande de lire. Les avertissements,
+    # eux, y restent — un mod qui râle en se découvrant fait partie du rapport.
+    _niveau = logging.WARNING if montrer else logging.INFO
+    _sortie = sys.stdout or sys.stderr
+    if _sortie is None:
+        # FENÊTRÉ, IL N'Y A PAS DE CONSOLE — et ce n'est pas une perte : la
+        # fenêtre branche son propre récepteur sur les journaux « core » et
+        # « mod » (`_brancher_journal`), et l'onglet Journal montre tout. Sans
+        # ce garde-fou, chaque ligne partirait dans un flux nul et logging
+        # imprimerait ses propres erreurs par-dessus.
+        logging.basicConfig(level=_niveau, format="%(message)s",
+                            handlers=[logging.NullHandler()])
+    else:
+        logging.basicConfig(level=_niveau, format="%(message)s",
+                            stream=_sortie)
+    # AVANT TOUTE DÉCOUVERTE DE MODS, `--montrer-config` compris : ce rapport
+    # dit quel mod est grisé et POURQUOI, et il jugerait de travers des
+    # dépendances dont le dossier n'est pas encore branché.
+    libs = rc.brancher_libs(racine)
+    if montrer:
+        if libs is not None:
+            print(f"libs branché : {libs}")
+        # LE RAPPORT NE CRÉE RIEN. On le lance justement quand une installation
+        # ne se comporte pas comme prévu : y écrire un fichier changerait l'état
+        # qu'on est venu observer, et « ABSENT — tout ce qui suit vient des
+        # défauts » est précisément le diagnostic qu'on cherchait.
         return montrer_config(racine)
-    logging.basicConfig(level=logging.INFO, format="%(message)s",
-                        stream=sys.stdout)
+    # PAS DE CONFIGURATION ⇒ ON EN POSE UNE. Voir `cf.creer_si_absent` : le
+    # fichier n'est pas nécessaire pour tourner, mais l'écrire au démarrage fait
+    # découvrir TOUT DE SUITE un dossier où l'on ne peut pas écrire — au lieu
+    # du premier 💾, c'est-à-dire après avoir réglé le micro, le cerveau et les
+    # droits. Un échec ne fait pas tomber le démarrage : il se dit.
+    cree, motif = cf.creer_si_absent(racine / "config.json", racine)
+    if cree:
+        logger.info("⚙️  aucune configuration : « %s » a été créé avec les "
+                    "défauts", racine / "config.json")
+    elif motif:
+        logger.warning("⚙️  %s", motif)
     Fenetre(racine).mainloop()
     return 0
 

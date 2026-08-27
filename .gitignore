@@ -104,6 +104,14 @@ archive/
 # appartenir.
 deepseek-harness-master/
 
+# --- LE PAQUET (PyInstaller) -----------------------------------------------
+# `IVA.spec` est une SOURCE : c'est la recette, elle se relit et se discute.
+# Ce qu'elle produit, non — et `dist/` reçoit en plus, à l'essai, une copie de
+# `config.json`, de `MCP/` et de `AIConnector/` posée à côté de l'exécutable.
+# Publier ce dossier reviendrait à publier une configuration de poste.
+/build/
+/dist/
+
 # --- DIVERS ----------------------------------------------------------------
 .claude/settings.local.json*
 *.log
