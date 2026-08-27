@@ -905,6 +905,34 @@ _src_bg = (RACINE / "core" / "voix" / "bargein.py").read_text(encoding="utf-8")
 cas("le barge-in sait, LUI, que l'assistant se taisait — le motif le dit",
     "l'assistant se taisait" in _src_bg)
 
+# UN REFUS QUI NE SE VOIT PAS N'APPREND RIEN — et c'est ce qui a coûté une
+# séance entière à chercher « pourquoi pas de barge-in au casque ».
+#
+# Au casque, la preuve exigée n'est pas la superposition mais la
+# RECONNAISSANCE, tenue `overlap_hold_ms`. Quand elle ne vient pas, la chaîne
+# savait exactement pourquoi — et l'écrivait en `debug`, alors que
+# l'application tourne en `info` (`fenetre.py`). Le motif était calculé,
+# formaté, puis jeté : on constatait le symptôme sans jamais le moindre fil.
+#
+# On exige donc que le refus se DISE, avec ses chiffres — la voix reconnue,
+# son score, le seuil — parce que « ça ne marche pas » et « ma voix sort à
+# 0,31 quand il en faut 0,15 » ne se diagnostiquent pas de la même façon.
+_casque = _src_ch.split("preuve = self._droit_de_couper is True")[1][:2000]
+cas("le refus de couper AU CASQUE se dit à un niveau qui s'affiche",
+    "self.journal.info(" in _casque, detail=_casque[:300])
+cas("… en nommant la mesure — la voix, son score, le seuil",
+    "_derniere_mesure" in _casque and "seuil" in _casque)
+cas("… et la DURÉE exigée, qui est le vrai obstacle au casque",
+    "overlap_hold_ms" in _casque and "_preuves_requises" in _casque)
+# UNE FOIS PAR LECTURE, PAS PAR TRAME. C'est ce qui avait fait choisir `debug`
+# à l'origine : à cinquante trames par seconde le fil devient illisible, on
+# cesse de le lire, et un journal qu'on ne lit plus ne dit rien.
+cas("… une seule fois par lecture, sans quoi le fil serait noyé",
+    "not self._dit_refus_casque" in _casque
+    and "self._dit_refus_casque = True" in _casque)
+cas("… et le drapeau repart à chaque nouvelle lecture",
+    _src_ch.count("self._dit_refus_casque = False") >= 2)
+
 # ============================================================================
 if _echecs:
     print(f"✗ {len(_echecs)} critère(s) en échec :")

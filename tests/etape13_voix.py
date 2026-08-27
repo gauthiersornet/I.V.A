@@ -1058,9 +1058,57 @@ for _i in range(1, 12):
     _r.accueillir(_ph("encore"))
     _r.battre(parle=True)
 cas("UNE DÉTECTION DE PAROLE COINCÉE NE RETIENT PAS LE MESSAGE POUR TOUJOURS "
-    "— un ventilateur, une télévision : au-delà de la durée d'un tour de "
-    "parole, ça part. Le plafond n'est pas un réglage de plus, c'est "
-    "`segment_max_ms`, qu'on connaît déjà", _vus)
+    "— un ventilateur, une télévision : au-delà du plafond, ça part", _vus)
+
+# ============================================================================
+# UN SEGMENT N'EST PAS UN TOUR — et les confondre coupait la parole.
+# ============================================================================
+# Le plafond du rassembleur lisait `segment_max_ms`, au motif que « ce n'est
+# pas un réglage de plus, c'est la durée d'un tour, qu'on connaît déjà ». Le
+# raisonnement était faux : ce réglage borne un SEGMENT capté — la fenêtre
+# native de Whisper, une quinzaine de secondes — pendant que le rassembleur
+# accumule PLUSIEURS segments pour former une demande.
+#
+# Réglé à 15 s pour la bonne raison, le plafond livrait au bout de 15 s ce
+# qu'il avait — PENDANT que la personne parlait encore. On voyait l'assistant
+# répondre au milieu d'une phrase, et la suite revenir comme un second tour
+# sans rapport. Le défaut ne se voit qu'en parlant longtemps : toute demande
+# courte passait très bien, ce qui l'a rendu long à trouver.
+_t[0] = 0.0
+_r, _vus = _rass(plafond=120.0)
+_r.accueillir(_ph("je voudrais t'expliquer plein de choses"))
+for _i in range(1, 41):                       # quarante secondes, sans pause
+    _t[0] = float(_i)
+    _r.battre(parle=True)
+egal("quarante secondes d'explication sans pause ne sont PAS coupées : on "
+     "borne le tour pour un humain qui explique, pas pour un morceau d'audio",
+     len(_vus), 0)
+
+# ET LE SILENCE, LUI, DÉCLENCHE TOUJOURS. Desserrer le plafond ne doit pas
+# rendre l'assistant sourd à la fin d'un tour : c'est le silence qui envoie,
+# le plafond n'est qu'un garde-fou.
+_t[0] = 0.0
+_r, _vus = _rass(delai=3.0, plafond=120.0)
+_r.accueillir(_ph("voilà, j'ai fini"))
+for _i in range(1, 6):
+    _t[0] = float(_i)
+    _r.battre(parle=False)
+egal("… et un silence de trois secondes envoie toujours : c'est LUI qui "
+     "déclenche, le plafond n'est qu'un garde-fou", len(_vus), 1)
+
+# ON LIT LA LIGNE ELLE-MÊME, pas le fichier entier : `segment_max_ms` a
+# toujours sa place ailleurs dans la chaîne — c'est SUR CETTE LIGNE qu'il
+# n'a rien à faire.
+_lignes = (RACINE / "core" / "voix" / "chaine.py").read_text(
+    encoding="utf-8").splitlines()
+_plafond = [l for l in _lignes if "plafond_s=" in l and "_entier" in l]
+cas("la chaîne borne le tour avec `tour_max_ms`, son propre réglage",
+    _plafond and "tour_max_ms" in _plafond[0], detail=str(_plafond))
+cas("… et ne lit plus `segment_max_ms` pour ça — un réglage qui fait le "
+    "métier du voisin finit toujours par en imposer la valeur",
+    _plafond and "segment_max_ms" not in _plafond[0], detail=str(_plafond))
+egal("`tour_max_ms` est DÉCLARÉ au corps, sinon il ne se règle nulle part",
+     cf.defaut_de("tour_max_ms"), 120000)
 
 _t[0] = 0.0
 _r, _vus = _rass(delai=0.0)

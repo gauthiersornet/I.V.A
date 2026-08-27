@@ -216,7 +216,11 @@ class Chaine:
         self.rassembleur = ra.Rassembleur(
             self._livrer,
             delai_s=_entier(cfg, "rassemblement_ms", 3000) / 1000.0,
-            plafond_s=_entier(cfg, "segment_max_ms", 30000) / 1000.0,
+            # `tour_max_ms`, PAS `segment_max_ms` : le premier borne ce qu'on
+            # accumule, le second un morceau capté. Les confondre coupait la
+            # parole à quinze secondes — la valeur juste pour un segment, très
+            # loin de l'être pour quelqu'un qui explique ce qu'il veut.
+            plafond_s=_entier(cfg, "tour_max_ms", 120000) / 1000.0,
             horloge=horloge, journal=self.journal)
         # Des consommateurs SUPPLÉMENTAIRES de trames — l'enrôlement. Ils
         # s'ajoutent et se retirent en séance, alors que le barge-in est là
@@ -248,6 +252,9 @@ class Chaine:
         # une fenêtre isolée ne suffit jamais : la mesure se trompe parfois
         # d'une fenêtre, et couper est irréversible.
         self._preuves = 0
+        # Dit UNE FOIS par lecture pourquoi le barge-in au casque ne prend pas.
+        self._dit_refus_casque = False
+        self._derniere_mesure = None
         # LE MICRO NOUS ENTEND-IL ? `None` = on ne sait pas encore.
         #
         # Ce fait commande tout le régime du barge-in, et il change d'un poste
@@ -496,6 +503,7 @@ class Chaine:
             # Et la preuve repart : elle porte sur la phrase qu'on est en train
             # de lire, pas sur la précédente.
             self._preuves = 0
+            self._dit_refus_casque = False
             self._fenetres_lecture = self._fenetres_nous = 0
         if not il_parle and self._parlait:
             # LA LECTURE VIENT DE S'ACHEVER : on sait si le micro nous a
@@ -661,6 +669,33 @@ class Chaine:
                 # synthèse en pause.
                 if self._on_s_entend is False:
                     preuve = self._droit_de_couper is True
+                    # ON DIT POURQUOI ON NE COUPE PAS. Au casque, la preuve
+                    # exigée est la RECONNAISSANCE : si la voix ne bat pas
+                    # l'inconnu, le barge-in ne se déclenche jamais — et les
+                    # motifs qui l'expliquent sont en `debug`, alors que
+                    # l'application tourne en `info`. Le système savait
+                    # exactement pourquoi il refusait, et ne le disait pas :
+                    # on constatait « le barge-in ne marche pas au casque »
+                    # sans le moindre fil à tirer.
+                    #
+                    # UNE FOIS PAR LECTURE, pas par trame — c'est ce qui avait
+                    # fait choisir `debug` : à cinquante trames par seconde, le
+                    # fil deviendrait illisible et l'on cesserait de le lire,
+                    # ce qui revient à ne rien dire.
+                    if not preuve and not self._dit_refus_casque:
+                        self._dit_refus_casque = True
+                        m = self._derniere_mesure
+                        self.journal.info(
+                            "🎙 barge-in au casque : pas encore de droit de "
+                            "couper (%s) — mesure %s ; il faut %.1f s de "
+                            "parole reconnue d'affilée (overlap_hold_ms)",
+                            {None: "on ne sait pas encore",
+                             False: "voix refusée"}.get(
+                                 self._droit_de_couper, "?"),
+                            ("%s à %.2f, seuil %.2f" % m) if m else
+                            "aucune (pas assez de parole dans la fenêtre)",
+                            self._preuves_requises
+                            * self._trames_fenetre_echo() * mt.TRAME / mt.SR)
                 else:
                     preuve = melange is True
                 self._preuves = self._preuves + 1 if preuve else 0
@@ -858,6 +893,12 @@ class Chaine:
         if not scores:
             return None
         qui = max(scores, key=lambda n: scores[n])
+        # ON GARDE LA MESURE POUR POUVOIR LA DIRE. Un refus qui ne montre pas
+        # son chiffre n'apprend rien : « le barge-in ne marche pas » et « ma
+        # voix sort a 0,31 quand il en faut 0,15 » ne se diagnostiquent pas du
+        # tout de la meme facon.
+        self._derniere_mesure = (qui, float(scores[qui]),
+                                 float(self.suivi.seuil_inconnu))
         if qui == di.ASSISTANT:
             return False
         # LE SEUIL N'EST PAS LE MÊME SELON QUE LA SYNTHÈSE PARLE OU NON, et

@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from core import contrats as ct
+from core import racine as rc
 from core.manifeste import REDEMARRAGE, RECONNEXION, VIF, REGIMES
 
 logger = logging.getLogger("core.config")
@@ -461,12 +462,37 @@ SCHEMA_CORPS: list[dict] = [
     # secondes d'un coup. Trente reste trois fois en deçà, et l'emballement se
     # traite désormais ailleurs et mieux : le filtre d'écho, la détection de
     # superposition, et le décompte qui ne compte que la PAROLE.
-    _c("segment_max_ms", "entier", "Durée maximale d'un tour de parole (ms)",
+    _c("segment_max_ms", "entier", "Durée maximale d'un SEGMENT capté (ms)",
        30000, VIF, onglet=PERIPHERIQUES, groupe="Écoute fine", avance=True,
        aide="Au-delà, on ferme d'office et la parole part à la transcription. "
             "C'est la fenêtre native de Whisper : plus loin, il découpe de "
-            "toute façon. La borne existe contre l'emballement — un écho, une "
-            "télévision — pas contre les phrases longues."),
+            "toute façon. Ne borne QU'UN SEGMENT — la durée totale de ce que "
+            "tu dis avant l'envoi se règle juste en dessous."),
+    # ------------------------------------------------------------------
+    # UN SEGMENT N'EST PAS UN TOUR, et les confondre coupait la parole.
+    # ------------------------------------------------------------------
+    # `segment_max_ms` servait aux DEUX : la longueur d'un morceau capté, et le
+    # plafond du rassembleur qui les accumule. Deux durées dont les bonnes
+    # valeurs diffèrent d'un ordre de grandeur — un segment vaut la fenêtre de
+    # Whisper, une quinzaine de secondes ; un tour de parole où l'on formule
+    # une demande complète en vaut couramment le quintuple.
+    #
+    # Réglé à 15 s pour la bonne raison (le segment), le plafond du tour valait
+    # 15 s aussi : au-delà, le rassembleur livrait CE QU'IL AVAIT — pendant que
+    # la personne parlait encore. Elle voyait l'assistant répondre au milieu de
+    # sa phrase, et la suite de son propos revenait ensuite comme un second
+    # tour, sans rapport.
+    #
+    # Le plafond garde sa raison d'être — une télévision, un écho, une VAD
+    # coincée ne doivent pas retenir un message indéfiniment — mais il se règle
+    # pour un HUMAIN qui explique, pas pour un morceau d'audio.
+    _c("tour_max_ms", "entier", "Durée maximale de ce qu'on accumule (ms)",
+       120000, VIF, onglet=PERIPHERIQUES, groupe="Écoute fine", avance=True,
+       aide="Combien de temps on t'écoute accumuler avant d'envoyer d'office, "
+            "même si tu n'as pas fini. Ce n'est PAS la borne de silence — "
+            "normalement c'est le silence qui déclenche l'envoi. Cette borne-ci "
+            "n'existe que contre l'emballement : une télévision, un écho, une "
+            "détection de parole restée coincée."),
     # LA CAPTURE FERME SUR UN SILENCE, et un silence au milieu d'une phrase
     # ressemble exactement à un silence de fin. La différence n'est pas dans le
     # signal : elle est dans ce qui vient APRÈS. Plutôt que de rallonger la
@@ -1714,6 +1740,51 @@ def charger(chemin: Path, racine: Optional[Path] = None) -> Config:
     if erreurs:
         raise ConfigIllisible(f"{chemin} : " + " ; ".join(erreurs))
     return Config(arbre, racine=racine)
+
+
+def creer_si_absent(chemin: Path,
+                    racine: Optional[Path] = None) -> tuple[bool, str]:
+    """Pose un `config.json` de DÉFAUTS quand il n'y en a pas. Rend (créé, motif).
+
+    Jusqu'ici l'application partait sur ses défauts sans rien écrire, et le
+    fichier n'apparaissait qu'au premier 💾. Rien ne se perdait — mais deux
+    choses restaient invisibles jusqu'au moment le plus coûteux :
+
+    ① **Savoir si l'on peut écrire.** Un exécutable ne vit plus forcément là où
+    c'est permis — `Program Files`, un partage en lecture seule, un dossier
+    verrouillé par stratégie. Sans cette écriture, l'application démarrait
+    parfaitement, laissait régler le micro, le cerveau et les droits, et c'est
+    au premier 💾 que tout échouait, **après** le travail. En posant le fichier
+    au démarrage, l'empêchement se découvre à l'heure où il ne coûte qu'un
+    déplacement de dossier.
+
+    ② **Avoir quelque chose à lire.** Les défauts vivaient dans le code ; il n'y
+    avait pas de fichier à ouvrir pour voir ce que l'application avait compris,
+    ni à copier d'un poste à l'autre.
+
+    **Un échec n'est jamais fatal** : on rend le motif, l'appelant le dit, et
+    l'application tourne sur ses défauts comme avant. Refuser de démarrer parce
+    qu'on n'a pas pu écrire un fichier dont on n'a pas besoin pour fonctionner
+    serait perdre ce qui marchait.
+
+    **Et l'on n'écrase JAMAIS.** La garde est le premier geste : ce fichier
+    porte les réglages de quelqu'un, et un défaut posé par-dessus est exactement
+    la perte silencieuse que tout ce module s'emploie à empêcher.
+    """
+    chemin = Path(chemin)
+    if chemin.exists():
+        return False, ""
+    base = Path(racine) if racine else chemin.parent
+    ok, motif = rc.peut_ecrire(base)
+    if not ok:
+        return False, motif
+    try:
+        enregistrer(Config(racine=base), chemin)
+    except OSError as e:
+        return False, (f"« {chemin} » n'a pas pu être créé ({e.strerror or e}) "
+                       "— l'application tourne sur ses défauts, mais 💾 "
+                       "Enregistrer échouera aussi")
+    return True, ""
 
 
 def enregistrer(cfg: Config, chemin: Path) -> None:

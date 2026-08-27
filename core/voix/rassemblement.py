@@ -115,7 +115,23 @@ class Rassembleur:
                 return
             maintenant = self._horloge()
             if maintenant - self._ouvert >= self.plafond_s:
-                self._sortir("le tour de parole a atteint sa durée maximale")
+                # LE PLAFOND DIT LAQUELLE DES DEUX CAUSES l'a fait sauter, et
+                # ce n'est pas un détail de journal. Atteint pendant un
+                # SILENCE, c'est un tour très long qu'on livre — normal.
+                # Atteint pendant que ça PARLE, c'est qu'on vient de couper
+                # quelqu'un au milieu d'une phrase : soit un emballement (une
+                # télévision, un écho, une VAD coincée), soit un plafond réglé
+                # trop court pour de vraies explications.
+                #
+                # Sans cette distinction, les deux se lisent « durée maximale
+                # atteinte » — et l'on cherche l'emballement pendant des heures
+                # là où il n'y avait qu'un réglage à desserrer.
+                self._sortir(
+                    ("ça n'arrête pas de parler depuis %.0f s — emballement, "
+                     "ou plafond trop court (`tour_max_ms`)" % self.plafond_s)
+                    if parle else
+                    "le tour a atteint sa durée maximale (%.0f s)"
+                    % self.plafond_s)
                 return
             if parle:
                 return               # il n'a pas fini : on ne compte pas
