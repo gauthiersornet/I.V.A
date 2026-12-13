@@ -1,0 +1,22 @@
+{
+  "id": "playwright",
+  "nom": "Navigateur Playwright (serveur officiel)",
+  "version": "1.0.0",
+  "type": "mcp-externe",
+  "description": "Un serveur MCP tiers, ADOPTÉ : le manifeste est de nous, le serveur ne l'est pas.",
+  "commande": ["npx", "@playwright/mcp@latest", "--isolated"],
+  "risque_defaut": "execution",
+  "droits": [
+    {"cle": "piloter_navigateur", "libelle": "Piloter un navigateur",
+     "genre": "image", "risque": "ecriture",
+     "aide": "Le modèle clique et lit des pages dans un navigateur séparé."}
+  ],
+  "config": [
+    {"cle": "profil", "type": "dossier", "libelle": "Profil persistant",
+     "vers": "--user-data-dir", "regime": "redemarrage"},
+    {"cle": "headless", "type": "booleen", "libelle": "Fenêtre masquée",
+     "defaut": true, "vers": "--headless", "regime": "redemarrage"},
+    {"cle": "viewport", "type": "texte", "libelle": "Taille de la fenêtre",
+     "vers": "--viewport-size", "regime": "redemarrage"}
+  ]
+}

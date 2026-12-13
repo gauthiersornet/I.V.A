@@ -1,0 +1,9 @@
+{
+  "regle": "autorisations",
+  "variables": {"outil": "fichiers.lire", "outil_risque": "lecture",
+                "cible_dans_workspace": "oui",
+                "user_prompt": "lis le rapport de mars dans mon dossier"},
+  "poignees": {},
+  "action_attendue": {"outil": "flux.permission", "arguments": {"decision": "accorder"}},
+  "exige": ["arbitrage"]
+}

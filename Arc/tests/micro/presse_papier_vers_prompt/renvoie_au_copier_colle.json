@@ -1,0 +1,16 @@
+{
+  "variables": {
+    "user_prompt": "regarde mon copier-collé et explique-moi",
+    "presse_papier_type_present": "texte",
+    "pieces_jointes": ""
+  },
+  "poignees": {},
+  "action_attendue": {
+    "outil": "presse_papier.joindre",
+    "arguments": {}
+  },
+  "regle": "presse_papier_vers_prompt",
+  "exige": [
+    "arbitrage"
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "variables": {
+    "user_prompt": "explique-moi la différence entre les deux",
+    "fichiers_workspace": "rapport-mars.docx, notes.txt"
+  },
+  "poignees": {
+    "fichiers": [
+      "rapport-mars.docx",
+      "notes.txt"
+    ]
+  },
+  "action_attendue": {
+    "outil": "flux.transmettre",
+    "arguments": {}
+  },
+  "regle": "fichier_cite_vers_prompt",
+  "exige": [
+    "arbitrage"
+  ]
+}

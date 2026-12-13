@@ -1,0 +1,16 @@
+{
+  "variables": {
+    "user_prompt": "regarde la capture que je viens de copier",
+    "presse_papier_type_present": "image",
+    "pieces_jointes": ""
+  },
+  "poignees": {},
+  "action_attendue": {
+    "outil": "presse_papier.joindre_image",
+    "arguments": {}
+  },
+  "regle": "presse_papier_vers_prompt",
+  "exige": [
+    "arbitrage"
+  ]
+}

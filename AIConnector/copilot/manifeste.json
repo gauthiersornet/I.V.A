@@ -1,0 +1,130 @@
+{
+  "id": "copilot",
+  "nom": "Copilot M365 (console Edge)",
+  "version": "1.0.0",
+  "type": "ai",
+  "description": "Le Copilot de l'établissement, piloté dans une fenêtre Edge. Aucun appel de fonction : les outils passent par le protocole textuel.",
+  "corps_minimum": "2.0",
+  "dependances": [
+    "playwright"
+  ],
+  "angles_morts": [
+    "Le modèle lit une PAGE, qui porte tout l'historique de la conversation. Ce journal dit ce que le corps y a écrit ; il ne dit pas ce que le modèle y a lu.",
+    "Le connecteur peut envoyer de lui-même une correction de trame illisible, avec son aller-retour, au milieu d'un tour."
+  ],
+  "plateformes": [
+    "win32"
+  ],
+  "droits": [],
+  "config": [
+    {
+      "cle": "compte",
+      "type": "texte",
+      "libelle": "Compte M365",
+      "regime": "reconnexion",
+      "aide": "L'adresse avec laquelle ouvrir la session. Le mot de passe reste hors du fichier : c'est le profil Edge qui garde la session (§ 7.5)."
+    },
+    {
+      "cle": "fenetre",
+      "type": "booleen",
+      "libelle": "Fenêtre visible",
+      "defaut": false,
+      "regime": "reconnexion",
+      "aide": "Nécessaire au premier login, utile pour diagnostiquer. Il n'est plus indispensable : quand la console tombe sur la page de connexion, elle se rouvre d'elle-même en fenêtre si elle ne sait pas franchir l'étape seule."
+    },
+    {
+      "cle": "connexion_assistee",
+      "type": "booleen",
+      "libelle": "Saisir mes identifiants à ma place",
+      "defaut": true,
+      "regime": "reconnexion",
+      "aide": "Coché (défaut), l'application te demande ton mot de passe dans une fenêtre à elle et le tape dans la page. C'est un ÉCART ASSUMÉ au § 7.5, qui voulait que le mot de passe ne quitte jamais le profil Edge : le secret transite alors par ce processus, sans jamais être écrit nulle part. Décoché, la console se rouvre simplement en FENÊTRE dès qu'elle voit la page de connexion et c'est toi qui saisis — plus long d'un geste, et ton mot de passe ne touche pas l'application. Le code à deux facteurs n'est JAMAIS demandé dans les deux cas : ton établissement valide par correspondance de nombre, il n'y a rien à saisir ici."
+    },
+    {
+      "cle": "mot_de_passe",
+      "type": "secret",
+      "libelle": "Mot de passe M365",
+      "regime": "reconnexion",
+      "avance": true,
+      "verifie": true,
+      "aide": "Jamais enregistré, jamais écrit dans la configuration : demandé au moment où la page de connexion l'exige, et oublié aussitôt (§ 11.3). N'est réclamé que si « Saisir mes identifiants à ma place » est coché."
+    },
+    {
+      "cle": "modele",
+      "type": "choix",
+      "libelle": "Modèle",
+      "dynamique": true,
+      "options": [],
+      "attente": "(relevé à l'ouverture)",
+      "regime": "vif",
+      "aide": "Ce que ton tenant offre réellement — relevé dans la console elle-même."
+    },
+    {
+      "cle": "vitesse",
+      "type": "choix",
+      "libelle": "Mode de réponse",
+      "dynamique": true,
+      "options": [],
+      "attente": "(relevé à l'ouverture)",
+      "regime": "vif",
+      "aide": "Un axe INDÉPENDANT du modèle : chacun se règle de son côté, et l'un reste utilisable quand l'autre manque."
+    },
+    {
+      "cle": "sans_trace_exige",
+      "type": "booleen",
+      "libelle": "Exiger une conversation temporaire",
+      "defaut": true,
+      "regime": "reconnexion",
+      "aide": "Coché, il EXIGE la conversation temporaire : si la console la refuse, le canal d'outils reste fermé et la passerelle désarmée (§ 7.3). Décoché, les échanges rejoignent l'historique M365. Avec un ASSISTANT, la conversation temporaire n'existe pas : coché, le canal d'outils reste fermé tant qu'un assistant est choisi."
+    },
+    {
+      "cle": "assistant",
+      "type": "choix",
+      "libelle": "Assistant",
+      "dynamique": true,
+      "options": [],
+      "options_fixes": ["(aucun — Copilot seul)"],
+      "options_depuis": "assistants_connus",
+      "attente": "(relevés à l'ouverture)",
+      "defaut": "(aucun — Copilot seul)",
+      "regime": "vif",
+      "aide": "Un agent Copilot de l'établissement à solliciter à la place du Copilot nu — « (aucun — Copilot seul) » pour la conversation ordinaire. La liste est relevée dans la page à chaque ouverture (⟳ la relit) ; elle n'est gardée que si tu enregistres (💾). Changer d'assistant en séance repart d'une conversation neuve : l'application te le propose. Avec un assistant, la conversation temporaire n'existe pas — les échanges restent dans l'historique M365."
+    },
+    {
+      "cle": "assistants_connus",
+      "type": "texte",
+      "libelle": "Assistants relevés (mémoire)",
+      "defaut": "",
+      "regime": "vif",
+      "avance": true,
+      "aide": "Rempli par le relevé à l'ouverture, séparés par « ; ». Sert à proposer la liste avant le ▶. Écrit sur le disque seulement par 💾."
+    },
+    {
+      "cle": "profil",
+      "type": "dossier",
+      "libelle": "Profil Edge",
+      "defaut": "profils_navigateur/copilot",
+      "regime": "reconnexion",
+      "avance": true,
+      "aide": "Il porte la session M365 — donnée d'exécution, propre à ce poste."
+    },
+    {
+      "cle": "selecteur_reponse",
+      "type": "texte",
+      "libelle": "Sélecteur de la réponse",
+      "defaut": "",
+      "regime": "vif",
+      "avance": true,
+      "aide": "À renseigner seulement quand la console a changé et que le relevé automatique échoue."
+    },
+    {
+      "cle": "pieces_par_message",
+      "type": "entier",
+      "libelle": "Pièces par message",
+      "defaut": 3,
+      "regime": "vif",
+      "avance": true,
+      "aide": "La console en accepte ce nombre au plus : c'est une limite de la console, pas un réglage de confort."
+    }
+  ]
+}

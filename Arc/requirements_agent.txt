@@ -1,0 +1,89 @@
+# Requirements pour voice_agent.py (agent vocal full-duplex temps réel)
+#
+# Installation :
+#   pip install -r requirements_agent.txt
+#
+# Notes :
+#   - XTTS-v2 télécharge ~1.8 Go au 1er lancement (cache TTS).
+#   - L'embedding pyannote (wespeaker) est en principe déjà dans ton cache HF
+#     (dépendance de speaker-diarization-3.1). Sinon il se télécharge.
+
+# Base (déjà nécessaires pour la transcription)
+torch>=2.1.0
+numpy>=1.21.0
+librosa>=0.10.0
+soundfile>=0.12.0
+scipy>=1.9.0
+
+# STT
+faster-whisper>=1.0.0      # supporte les modèles "turbo"
+
+# Diarisation / embeddings de speaker
+pyannote.audio>=3.1.0
+
+# VAD temps réel (léger, CPU)
+silero-vad>=5.1
+
+# Synthèse vocale avec clonage + streaming
+# 'coqui-tts' est le fork maintenu de l'ancien paquet 'TTS' (Coqui a fermé).
+# Si tu préfères l'original : pip install TTS
+coqui-tts>=0.24.0
+# coqui-tts ne borne pas transformers : il faut rester en 4.x, car transformers
+# 5.x a supprimé isin_mps_friendly utilisé par XTTS (ImportError sinon).
+transformers<5
+
+# TTS léger temps réel sur CPU (alternative à XTTS pour machines sans GPU)
+# Voix FR : python -m piper.download_voices fr_FR-siwis-medium --data-dir models/piper
+piper-tts>=1.4.0
+
+# TTS Kokoro-82M (--tts kokoro) : meilleure qualité que Piper, temps réel CPU
+kokoro>=0.9.0
+espeakng-loader>=0.2.0     # binaires espeak-ng pour le G2P français (Windows)
+
+# Fin de tour sémantique (LiveKit turn-detector dans models/run-detector) :
+# prolonge l'écoute quand la phrase transcrite semble incomplète.
+onnxruntime>=1.20.0
+
+# Cerveau optionnel : Claude via le Claude Agent SDK (forfait Max, pas l'API).
+# Prérequis : `claude login` (compte Max) + ANTHROPIC_API_KEY non défini.
+claude-agent-sdk>=0.1.0
+
+# Cerveau optionnel : M365 Copilot piloté par Playwright (cf. copilot_playwright.py).
+# Après install : `playwright install msedge` (télécharge le pilote Edge).
+# 1er lancement en mode visible pour login+MFA : --llm copilot --copilot-headed
+playwright>=1.40.0
+
+# Cerveau optionnel : LLM LOCAL embarqué (--llm local), un GGUF servi par
+# llama.cpp dans le processus. Le mode "api" distant (llama-server, Ollama,
+# LM Studio) n'a besoin de rien de plus : il passe par httpx.
+#
+# ⚠️  `pip install llama-cpp-python` livre une wheel CPU précompilée : le GPU
+# reste inutilisé (llama_supports_gpu_offload() → False, pas de ggml-cuda.dll).
+# Pour CUDA il faut FORCER la compilation avec --no-binary :
+#
+#   $env:CMAKE_ARGS="-DGGML_CUDA=on -DCMAKE_CUDA_ARCHITECTURES=120"
+#   $env:CMAKE_BUILD_PARALLEL_LEVEL="16"        # sinon le build est sérialisé
+#   pip install llama-cpp-python --no-binary llama-cpp-python `
+#       --no-cache-dir --force-reinstall
+#
+# CMAKE_CUDA_ARCHITECTURES : 120 = Blackwell (RTX 50xx), 89 = Ada (RTX 40xx),
+# 86 = Ampere (RTX 30xx). Prérequis : CUDA Toolkit + MSVC Build Tools.
+# Compter ~15-30 min de compilation. Vérification :
+#   python -c "import llama_cpp; print(llama_cpp.llama_supports_gpu_offload())"
+# llama-cpp-python>=0.3.0
+
+# GUI (gui.py) : sections déroulantes + zone de notification (system tray).
+# pystray = repli dans la barre des icônes ; Pillow pour l'éditeur d'image.
+pystray>=0.19.0
+Pillow>=10.0.0
+
+# Extraction de documents pour l'anonymisation locale (documents.py) — optionnel,
+# installe seulement les formats utiles :
+# python-docx (Word) · pymupdf (PDF) · openpyxl (Excel) · python-pptx (PowerPoint)
+# python-docx>=1.1.0
+# pymupdf>=1.24.0
+# openpyxl>=3.1.0
+# python-pptx>=0.6.23
+
+# Entrée/sortie audio temps réel
+sounddevice>=0.4.6

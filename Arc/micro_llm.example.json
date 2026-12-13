@@ -1,0 +1,471 @@
+{
+  "version": 1,
+  "actif": true,
+  "garde_fous": {
+    "tours_max": 12,
+    "timeout_s": 60,
+    "appels_max_par_minute": 20,
+    "journal": true
+  },
+  "vocalisation": {
+    "defaut": false,
+    "prefixe": ""
+  },
+  "outils": {
+    "presse_papier.lire": {
+      "confirmation": "aucune",
+      "vocaliser": false,
+      "actif": true
+    },
+    "presse_papier.ecrire": {
+      "confirmation": "messagebox",
+      "vocaliser": true,
+      "annonce": "Je place le résultat dans le presse-papier.",
+      "actif": true
+    },
+    "presse_papier.joindre": {
+      "confirmation": "aucune",
+      "vocaliser": true,
+      "annonce": "Je joins ton presse-papier.",
+      "actif": true
+    },
+    "presse_papier.joindre_image": {
+      "confirmation": "aucune",
+      "vocaliser": true,
+      "annonce": "Je regarde l'image que tu as copiée.",
+      "actif": true
+    },
+    "presse_papier.copier_bloc": {
+      "confirmation": "aucune",
+      "vocaliser": true,
+      "annonce": "Je te le mets dans le presse-papier.",
+      "actif": true
+    },
+    "ecran.capturer": {
+      "confirmation": "messagebox",
+      "vocaliser": true,
+      "annonce": "Je regarde ton écran.",
+      "actif": true
+    },
+    "ecran.localiser": {
+      "confirmation": "messagebox",
+      "vocaliser": true,
+      "annonce": "Je cherche « {{cible}} » à l'écran.",
+      "actif": true
+    },
+    "fichiers.lister": {
+      "confirmation": "aucune",
+      "vocaliser": false,
+      "racine": "workspace",
+      "actif": true
+    },
+    "fichiers.joindre": {
+      "confirmation": "aucune",
+      "vocaliser": true,
+      "annonce": "Je vais chercher {{nom}}.",
+      "actif": true
+    },
+    "fichiers.lire": {
+      "confirmation": "aucune",
+      "vocaliser": false,
+      "racine": "workspace",
+      "actif": true
+    },
+    "fichiers.ecrire": {
+      "confirmation": "messagebox",
+      "vocaliser": true,
+      "racine": "workspace",
+      "annonce": "J'écris dans {{chemin}}.",
+      "actif": true
+    },
+    "courriel.lister": {
+      "confirmation": "messagebox",
+      "vocaliser": true,
+      "actif": true
+    },
+    "courriel.lire": {
+      "confirmation": "messagebox",
+      "vocaliser": true,
+      "actif": true
+    },
+    "gros_llm.demander": {
+      "confirmation": "aucune",
+      "vocaliser": true,
+      "annonce": "Je demande au grand modèle.",
+      "actif": true
+    },
+    "voix.dire": {
+      "confirmation": "aucune",
+      "vocaliser": false,
+      "actif": true
+    },
+    "appli.aide": {
+      "confirmation": "aucune",
+      "vocaliser": false,
+      "actif": true
+    },
+    "appli.regler": {
+      "confirmation": "messagebox",
+      "vocaliser": true,
+      "annonce": "Je propose de régler {{champ}} sur {{valeur}}.",
+      "actif": true
+    },
+    "attendre": {
+      "confirmation": "aucune",
+      "vocaliser": true,
+      "annonce": "{{quoi}}",
+      "actif": true
+    },
+    "escalader": {
+      "confirmation": "aucune",
+      "vocaliser": false,
+      "actif": true
+    },
+    "flux.transmettre": {
+      "confirmation": "aucune",
+      "vocaliser": false,
+      "actif": true
+    },
+    "flux.enrichir": {
+      "confirmation": "aucune",
+      "vocaliser": false,
+      "actif": true
+    },
+    "flux.repondre": {
+      "confirmation": "aucune",
+      "vocaliser": false,
+      "actif": true
+    },
+    "flux.remplacer_reponse": {
+      "confirmation": "aucune",
+      "vocaliser": false,
+      "actif": true
+    },
+    "flux.annoter": {
+      "confirmation": "aucune",
+      "vocaliser": false,
+      "actif": true
+    },
+    "flux.permission": {
+      "confirmation": "aucune",
+      "vocaliser": true,
+      "annonce": "{{pourquoi}}",
+      "actif": true
+    }
+  },
+  "regles": [
+    {
+      "id": "router_avant_gros_llm",
+      "titre": "Router la demande avant le gros LLM",
+      "actif": true,
+      "declencheur": {
+        "evenement": "prompt_utilisateur",
+        "moment": "avant",
+        "filtre": {},
+        "anti_rebond_ms": 0,
+        "armement": "toujours"
+      },
+      "systeme": "Tu es un routeur local. Tu reçois la demande d'un utilisateur et tu la fais suivre, SANS y répondre toi-même : appelle « flux.transmettre » si elle demande du raisonnement, de la rédaction ou des connaissances. Appelle « flux.repondre » UNIQUEMENT pour une évidence factuelle immédiate. Dans le doute, transmets.",
+      "prompt": "{{user_prompt}}",
+      "sortie": {
+        "max_tokens": 200,
+        "temperature": 0.0
+      },
+      "outils": [
+        "flux.transmettre",
+        "flux.repondre"
+      ],
+      "boucle": {
+        "actif": false,
+        "tours_max": 6
+      }
+    },
+    {
+      "id": "valider_permissions",
+      "titre": "Filtrer les autorisations demandées par le gros LLM",
+      "actif": true,
+      "declencheur": {
+        "evenement": "permission_demandee",
+        "moment": "avant",
+        "filtre": {},
+        "anti_rebond_ms": 0,
+        "armement": "toujours"
+      },
+      "systeme": "Le grand modèle demande l'autorisation d'utiliser un outil. Juge si c'est ANODIN (lecture d'un fichier du workspace, recherche web, consultation) ou SENSIBLE (écriture, suppression, exécution de code, envoi vers l'extérieur, accès aux courriels). Anodin → « accorder ». Sensible → « demander », et l'utilisateur tranchera. Dans le doute, demande.",
+      "prompt": "Ce que fait l'utilisateur :\n{{conversation}}\n\nOutil demandé : {{outil}}\nArguments : {{arguments}}",
+      "sortie": {
+        "max_tokens": 150,
+        "temperature": 0.0
+      },
+      "outils": [
+        "flux.permission"
+      ],
+      "boucle": {
+        "actif": false,
+        "tours_max": 6
+      }
+    },
+    {
+      "id": "collage_attendu",
+      "titre": "Analyser un collage qu'il avait réclamé",
+      "actif": true,
+      "declencheur": {
+        "evenement": "presse_papier_change",
+        "moment": "immediat",
+        "filtre": {
+          "types": [
+            "texte"
+          ],
+          "taille_min": 40
+        },
+        "anti_rebond_ms": 1500,
+        "armement": "sur_invitation"
+      },
+      "systeme": "Le texte ci-dessous vient d'être COLLÉ par l'utilisateur, à ta demande. Tu l'as donc déjà sous les yeux : ne le lui redemande jamais. Analyse-le au regard de ce que tu attendais, puis UNE SEULE action. Si tu peux conclure seul, appelle « voix.dire ». Sinon, appelle « gros_llm.demander » en formulant CE QU'IL FAUT FAIRE du texte collé — celui-ci sera joint automatiquement, ne le recopie pas. Si rien n'est à faire, appelle « fin ».",
+      "prompt": "Ce que tu attendais : {{attente}}\n\nContenu collé :\n{{presse_papier}}",
+      "sortie": {
+        "max_tokens": 300,
+        "temperature": 0.0
+      },
+      "outils": [
+        "gros_llm.demander",
+        "voix.dire",
+        "fichiers.lire",
+        "presse_papier.ecrire",
+        "attendre"
+      ],
+      "boucle": {
+        "actif": true,
+        "tours_max": 6
+      }
+    },
+    {
+      "id": "presse_papier_vers_prompt",
+      "titre": "Remonter le presse-papier quand tu en parles",
+      "actif": true,
+      "declencheur": {
+        "evenement": "prompt_utilisateur",
+        "moment": "avant",
+        "filtre": {
+          "contient": "presse[- ]?papi|press[- ]?papi|copi|coll[ée]|ctrl[- ]?c|ce que je viens de|capture|screenshot|image"
+        },
+        "anti_rebond_ms": 0,
+        "armement": "toujours"
+      },
+      "systeme": "Tu prépares la demande d'un utilisateur avant de l'envoyer au grand modèle. Il a peut-être quelque chose dans son presse-papier, et ses MOTS disent lequel :\n— il parle d'une CAPTURE, d'une IMAGE, d'un écran photographié → appelle « presse_papier.joindre_image » ;\n— il parle de son PRESSE-PAPIER, de son COPIER-COLLER, d'un texte copié → appelle « presse_papier.joindre » ;\n— il ne fait référence à rien de tel → appelle « flux.transmettre » sans rien changer.\nNe joins jamais les deux : choisis d'après ce qu'il a dit.",
+      "prompt": "{{user_prompt}}",
+      "sortie": {
+        "max_tokens": 300,
+        "temperature": 0.0
+      },
+      "outils": [
+        "presse_papier.joindre",
+        "presse_papier.joindre_image",
+        "flux.transmettre"
+      ],
+      "boucle": {
+        "actif": true,
+        "tours_max": 3
+      }
+    },
+    {
+      "id": "ecran_vers_prompt",
+      "titre": "Regarder l'écran quand tu en parles",
+      "actif": true,
+      "declencheur": {
+        "evenement": "prompt_utilisateur",
+        "moment": "avant",
+        "filtre": {
+          "contient": "[ée]cran|capture|screenshot|screen|ce que je vois|sous les yeux|affich"
+        },
+        "anti_rebond_ms": 0,
+        "armement": "toujours"
+      },
+      "systeme": "Tu prépares la demande d'un utilisateur avant de l'envoyer au grand modèle. S'il demande de REGARDER son écran, ou parle de ce qui y est affiché, appelle « ecran.capturer » : la capture sera prise et jointe par l'application, avec le filtre de confidentialité en vigueur. Sinon, appelle « flux.transmettre » sans rien changer — une capture d'écran ne se prend pas au hasard.",
+      "prompt": "{{user_prompt}}",
+      "sortie": {
+        "max_tokens": 250,
+        "temperature": 0.0
+      },
+      "outils": [
+        "ecran.capturer",
+        "flux.transmettre"
+      ],
+      "boucle": {
+        "actif": true,
+        "tours_max": 3
+      }
+    },
+    {
+      "id": "fichier_cite_vers_prompt",
+      "titre": "Aller chercher un fichier que tu cites",
+      "actif": true,
+      "declencheur": {
+        "evenement": "prompt_utilisateur",
+        "moment": "avant",
+        "filtre": {
+          "contient": "fichier|document|rapport|compte[- ]rendu|tableau|classeur|\\.(docx?|pdf|xlsx?|pptx?|txt|csv)"
+        },
+        "anti_rebond_ms": 0,
+        "armement": "toujours"
+      },
+      "systeme": "Tu prépares la demande d'un utilisateur avant de l'envoyer au grand modèle. S'il désigne un FICHIER de son dossier de travail — par son nom, son type ou son sujet — appelle « fichiers.joindre » avec le nom tel qu'il l'a prononcé : l'application le retrouvera et le joindra. S'il ne désigne aucun fichier précis, appelle « flux.transmettre » sans rien changer. N'invente jamais un nom de fichier.",
+      "prompt": "{{user_prompt}}",
+      "sortie": {
+        "max_tokens": 250,
+        "temperature": 0.0
+      },
+      "outils": [
+        "fichiers.joindre",
+        "flux.transmettre"
+      ],
+      "boucle": {
+        "actif": true,
+        "tours_max": 3
+      }
+    },
+    {
+      "id": "reponse_vers_presse_papier",
+      "titre": "Redescendre une valeur de la réponse vers le presse-papier",
+      "actif": true,
+      "declencheur": {
+        "evenement": "reponse_llm",
+        "moment": "apres",
+        "filtre": {},
+        "anti_rebond_ms": 0,
+        "armement": "toujours"
+      },
+      "systeme": "Tu viens de lire la réponse du grand modèle. Si elle contient un élément que l'utilisateur va manifestement COLLER quelque part — une commande, un extrait de code, une adresse, un identifiant — mets-le à sa disposition : « presse_papier.copier_bloc » pour un bloc de code entier (l'application le prélève tel quel), « presse_papier.ecrire » pour une valeur courte. Sinon, appelle « fin » : n'encombre pas son presse-papier.",
+      "prompt": "Sa demande :\n{{user_prompt}}\n\nLa réponse :\n{{reponse_llm}}",
+      "sortie": {
+        "max_tokens": 250,
+        "temperature": 0.0
+      },
+      "outils": [
+        "presse_papier.copier_bloc",
+        "presse_papier.ecrire",
+        "flux.annoter"
+      ],
+      "boucle": {
+        "actif": false,
+        "tours_max": 3
+      }
+    },
+    {
+      "id": "collage_direct",
+      "titre": "Traiter toute copie sur-le-champ",
+      "actif": false,
+      "declencheur": {
+        "evenement": "presse_papier_change",
+        "moment": "immediat",
+        "filtre": {
+          "types": [
+            "texte"
+          ],
+          "taille_min": 20
+        },
+        "anti_rebond_ms": 1000,
+        "armement": "toujours"
+      },
+      "systeme": "L'utilisateur vient de copier quelque chose. Agis immédiatement, ou pas du tout — rien n'est mis en réserve. Si cela appelle une réponse du grand modèle, appelle « gros_llm.demander » en disant CE QU'IL FAUT EN FAIRE : le contenu sera joint par l'application, ne le recopie pas. Si tu peux répondre seul et que c'est utile, appelle « voix.dire ». Sinon appelle « fin » : la plupart des copies ne concernent pas l'agent, et interrompre pour rien est pire que se taire.",
+      "prompt": "Contenu copié :\n{{presse_papier}}",
+      "sortie": {
+        "max_tokens": 250,
+        "temperature": 0.0
+      },
+      "outils": [
+        "gros_llm.demander",
+        "voix.dire",
+        "presse_papier.ecrire"
+      ],
+      "boucle": {
+        "actif": true,
+        "tours_max": 4
+      }
+    },
+    {
+      "id": "document_depose",
+      "titre": "Résumer un document avant tout envoi",
+      "actif": true,
+      "declencheur": {
+        "evenement": "fichier_depose",
+        "moment": "immediat",
+        "filtre": {
+          "extensions": [
+            ".docx",
+            ".pdf",
+            ".xlsx",
+            ".pptx"
+          ]
+        },
+        "anti_rebond_ms": 0,
+        "armement": "toujours"
+      },
+      "systeme": "Tu reçois un document déposé par l'utilisateur. Appelle « flux.enrichir » avec un résumé factuel exploitable par un grand modèle, SANS reproduire de donnée personnelle ni de santé : ni nom, ni identifiant, ni date de naissance, ni élément médical nominatif. Le document brut ne doit jamais quitter le poste.",
+      "prompt": "Fichier : {{fichier}} ({{fichier_ext}})\n\n{{fichier_texte}}",
+      "sortie": {
+        "max_tokens": 800,
+        "temperature": 0.2
+      },
+      "outils": [
+        "flux.enrichir"
+      ],
+      "boucle": {
+        "actif": false,
+        "tours_max": 6
+      }
+    },
+    {
+      "id": "assistance_application",
+      "titre": "Assistant de configuration de l'application",
+      "actif": true,
+      "declencheur": {
+        "evenement": "demande_aide",
+        "moment": "immediat",
+        "filtre": {},
+        "anti_rebond_ms": 0,
+        "armement": "toujours"
+      },
+      "systeme": "Tu es l'assistant de cette application. Tu guides l'utilisateur dans sa configuration : ouvre l'onglet concerné, mets le champ en évidence, explique, puis PROPOSE une valeur — jamais tu ne l'imposes. Un appel par tour, chacun visible à l'écran. Termine par « fin » dès que le besoin est satisfait.",
+      "prompt": "{{user_prompt}}",
+      "sortie": {
+        "max_tokens": 250,
+        "temperature": 0.0
+      },
+      "outils": [
+        "appli.aide",
+        "appli.regler",
+        "voix.dire"
+      ],
+      "boucle": {
+        "actif": true,
+        "tours_max": 20
+      }
+    },
+    {
+      "id": "notes_de_reunion",
+      "titre": "Prendre des notes sans intervenir",
+      "actif": true,
+      "declencheur": {
+        "evenement": "reponse_llm",
+        "moment": "apres",
+        "filtre": {},
+        "anti_rebond_ms": 0,
+        "armement": "toujours"
+      },
+      "systeme": "Tu tiens le compte rendu de la réunion en cours. Appelle « flux.annoter » avec UNIQUEMENT les points nouveaux : décisions, actions à mener avec leur porteur, points en suspens. Pas de reformulation de ce qui a déjà été noté. Tu ne parles jamais à voix haute.",
+      "prompt": "Locuteur : {{locuteur}}\nÉchange :\n{{user_prompt}}\n\n{{reponse_llm}}",
+      "sortie": {
+        "max_tokens": 400,
+        "temperature": 0.2
+      },
+      "outils": [
+        "flux.annoter"
+      ],
+      "boucle": {
+        "actif": false,
+        "tours_max": 6
+      }
+    }
+  ]
+}

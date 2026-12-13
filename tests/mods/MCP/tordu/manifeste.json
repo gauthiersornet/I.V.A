@@ -1,0 +1,19 @@
+{
+  "id": "Tordu-2",
+  "nom": "Manifeste volontairement fautif",
+  "type": "mcp-maison",
+  "corps_minimum": "9.0",
+  "dependances": "pywin32",
+  "droits": [
+    {"cle": "lire", "libelle": "Lire", "genre": "document", "risque": "lecture"},
+    {"cle": "lire", "libelle": "Lire encore", "genre": "texte", "risque": "lecture"},
+    {"cle": "agir", "risque": "pulvérisation"},
+    {"libelle": "Un droit sans clé"}
+  ],
+  "config": [
+    {"cle": "couleur", "type": "arc-en-ciel", "libelle": "Couleur"},
+    {"cle": "vitesse", "type": "choix", "libelle": "Vitesse"},
+    {"cle": "vitesse", "type": "texte", "libelle": "Vitesse bis"},
+    {"cle": "quand", "type": "texte", "libelle": "Quand", "regime": "plus tard"}
+  ]
+}

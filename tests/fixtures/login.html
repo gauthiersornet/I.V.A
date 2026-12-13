@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><title>Connexion — Démo</title></head>
+<body>
+  <header><a href="/accueil">Accueil</a> <a href="/aide">Aide</a></header>
+  <main>
+    <h1>Se connecter</h1>
+    <form id="login-form">
+      <label for="user">Identifiant</label>
+      <input id="user" name="username" type="text" placeholder="votre identifiant">
+      <label for="pwd">Mot de passe</label>
+      <input id="pwd" name="password" type="password" placeholder="mot de passe">
+      <input type="checkbox" id="remember" name="remember">
+      <label for="remember">Se souvenir de moi</label>
+      <button type="submit" data-testid="submit-login">Se connecter</button>
+    </form>
+    <a href="/oubli">Mot de passe oublié ?</a>
+    <button type="button" onclick="alert('aide')">Besoin d'aide ?</button>
+  </main>
+</body></html>

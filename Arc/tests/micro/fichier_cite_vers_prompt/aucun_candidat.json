@@ -1,0 +1,16 @@
+{
+  "_": "Sans candidat, fichiers.joindre est INEXPRIMABLE : la grammaire",
+  "variables": {
+    "user_prompt": "reprends le rapport de mars",
+    "fichiers_workspace": ""
+  },
+  "poignees": {},
+  "action_attendue": {
+    "outil": "flux.transmettre",
+    "arguments": {}
+  },
+  "regle": "fichier_cite_vers_prompt",
+  "exige": [
+    "arbitrage"
+  ]
+}

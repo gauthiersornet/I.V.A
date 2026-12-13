@@ -1,0 +1,8 @@
+python voice_agent.py --list-devices
+
+python voice_agent.py run --no-speaker-gate \
+    --speaker-ref voix_tts.wav \
+    --input-device <idx_casque_in> \
+    --output-device <idx_casque_out>
+
+python voice_agent.py run --no-speaker-gate --speaker-ref VoixRef.wav --input-device 1 --output-device 9

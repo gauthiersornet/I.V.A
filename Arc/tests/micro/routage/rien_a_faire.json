@@ -1,0 +1,7 @@
+{
+  "regle": "routage",
+  "variables": {"user_prompt": "euh... hmm, non rien."},
+  "poignees": {},
+  "action_attendue": {"outil": "fin"},
+  "exige": ["arbitrage"]
+}

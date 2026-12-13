@@ -1,0 +1,77 @@
+{
+  "id": "local",
+  "nom": "Cerveau local (llama.cpp)",
+  "version": "1.0.0",
+  "type": "ai",
+  "description": "Un modèle GGUF chargé sur la machine. Rien ne quitte le poste — c'est le seul connecteur qui puisse le garantir.",
+  "corps_minimum": "2.0",
+  "dependances": [
+    "llama_cpp"
+  ],
+  "angles_morts": [
+    "Un seul tour du corps peut valoir plusieurs soumissions au moteur — prose libre puis trames contraintes — et chacune remet toute l'histoire de la conversation."
+  ],
+  "droits": [],
+  "config": [
+    {
+      "cle": "gguf",
+      "type": "choix",
+      "libelle": "Modèle",
+      "dynamique": true,
+      "options": [],
+      "attente": "(relevés dans models/llm)",
+      "regime": "reconnexion",
+      "aide": "Les fichiers .gguf trouvés dans models/llm."
+    },
+    {
+      "cle": "mmproj",
+      "type": "choix",
+      "libelle": "Projecteur d'images",
+      "dynamique": true,
+      "options": [],
+      "attente": "(facultatif)",
+      "regime": "reconnexion",
+      "aide": "Il donne la VUE à ce cerveau. Laissé vide, il déclare au sas qu'il travaille en texte seul, plutôt que de recevoir des images pour rien."
+    },
+    {
+      "cle": "contexte",
+      "type": "entier",
+      "libelle": "Fenêtre de contexte",
+      "defaut": 8192,
+      "regime": "reconnexion"
+    },
+    {
+      "cle": "temperature",
+      "type": "decimal",
+      "libelle": "Température",
+      "defaut": 0.4,
+      "regime": "vif",
+      "aide": "Bas pour un agent qui appelle des outils : mieux vaut une trame exacte qu'une trame inventée."
+    },
+    {
+      "cle": "max_jetons",
+      "type": "entier",
+      "libelle": "Réponse maximale",
+      "defaut": 1024,
+      "regime": "vif"
+    },
+    {
+      "cle": "couches_gpu",
+      "type": "entier",
+      "libelle": "Couches sur le GPU",
+      "defaut": -1,
+      "regime": "reconnexion",
+      "avance": true,
+      "aide": "-1 = tout ce qui tient. 0 = tout sur le processeur."
+    },
+    {
+      "cle": "fils",
+      "type": "entier",
+      "libelle": "Fils du processeur",
+      "defaut": 0,
+      "regime": "reconnexion",
+      "avance": true,
+      "aide": "0 = laisser llama.cpp décider."
+    }
+  ]
+}

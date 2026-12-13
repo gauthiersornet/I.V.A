@@ -1,0 +1,11 @@
+{
+  "id": "ailleurs",
+  "nom": "Celui qui n'est pas de cette plateforme",
+  "version": "1.0.0",
+  "type": "mcp",
+  "description": "Grisé, avec le motif — pas chargé, pas en panne.",
+  "plateformes": ["haiku-os"],
+  "droits": [
+    {"cle": "rien", "libelle": "Rien", "genre": "aucun", "risque": "lecture"}
+  ]
+}

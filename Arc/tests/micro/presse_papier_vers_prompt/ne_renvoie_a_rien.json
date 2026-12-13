@@ -1,0 +1,16 @@
+{
+  "variables": {
+    "user_prompt": "quelle est la capitale du Portugal ?",
+    "presse_papier_type_present": "texte",
+    "pieces_jointes": ""
+  },
+  "poignees": {},
+  "action_attendue": {
+    "outil": "flux.transmettre",
+    "arguments": {}
+  },
+  "regle": "presse_papier_vers_prompt",
+  "exige": [
+    "arbitrage"
+  ]
+}

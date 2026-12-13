@@ -1,0 +1,7 @@
+{
+  "regle": "routage",
+  "variables": {"user_prompt": "Explique-moi la différence entre TCP et UDP."},
+  "poignees": {},
+  "action_attendue": {"outil": "flux.transmettre"},
+  "exige": ["arbitrage"]
+}

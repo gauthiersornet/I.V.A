@@ -1,0 +1,15 @@
+{
+  "variables": {
+    "user_prompt": "résume-moi le dernier échange",
+    "etat_autorisations": "micro:on ecran:plein"
+  },
+  "poignees": {},
+  "action_attendue": {
+    "outil": "flux.transmettre",
+    "arguments": {}
+  },
+  "regle": "ecran_vers_prompt",
+  "exige": [
+    "arbitrage"
+  ]
+}

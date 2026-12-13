@@ -1,0 +1,15 @@
+{
+  "variables": {
+    "user_prompt": "regarde mon écran et dis-moi ce qui cloche",
+    "etat_autorisations": "micro:on ecran:plein"
+  },
+  "poignees": {},
+  "action_attendue": {
+    "outil": "ecran.capturer",
+    "arguments": {}
+  },
+  "regle": "ecran_vers_prompt",
+  "exige": [
+    "arbitrage"
+  ]
+}

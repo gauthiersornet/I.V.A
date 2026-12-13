@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+# ============================================================================
+# I.V.A. — Intelligence Vocale Agentique
+# Copyright (c) 2026 Gauthier Sornet
+#
+# Distribué sous Business Source License 1.1 — voir le fichier LICENSE.
+# Usage libre pour un établissement de santé, pour son propre fonctionnement.
+# Toute prestation, intégration ou revente par un tiers requiert une licence
+# commerciale : gauthier.sornet@gmail.com
+# Bascule automatique sous AGPL-3.0 le 2030-08-24.
+# ============================================================================
+"""COMBIEN DE TEMPS ENTRE LE DERNIER MOT ET LE PREMIER SON — l'instrument.
+
+`docs/briefing_envoi_speculatif.md` § 6, étape 1 de son § 7. **Il observe et
+il journalise. Il ne décide de rien, et aucune ligne de l'application ne lit
+ce qu'il mesure.**
+
+---- POURQUOI UN INSTRUMENT, ET PAS UNE MESURE DANS CHAQUE COUCHE ---------
+
+Le gain qu'on cherche se formule en une soustraction — `t_premier_son(après)
+− t_premier_son(avant)` — et il traverse QUATRE couches qui ne se connaissent
+pas : la capture sait quand la personne s'est tue, la fenêtre quand la phrase
+est partie, l'orchestrateur quand le modèle a commencé à répondre, le lecteur
+quand un son est vraiment sorti de la carte. Aucune de ces quatre n'a de
+raison légitime de connaître les trois autres, et leur faire passer un objet
+de mesure de main en main changerait quatre signatures pour quelque chose qui
+ne décide rien.
+
+D'où la forme : **un point d'observation partagé**, branché une fois par
+séance sur le journal, et que chacune des quatre appelle sans rien savoir des
+autres. C'est assumé, et c'est le seul endroit du corps où un état global est
+le bon choix — précisément parce qu'il est sans conséquence. Si demain une
+décision devait se prendre sur ces chiffres, il faudrait les faire voyager
+pour de bon.
+
+---- LE ZÉRO EST LE DERNIER MOT ------------------------------------------
+
+Les cinq instants s'écrivent en **millisecondes depuis la fin de parole**, et
+`t_fin_parole` vaut donc zéro par construction. C'est voulu : le seul zéro que
+l'utilisateur VIVE est l'instant où il a fini de parler. Compté depuis l'envoi,
+on mesurerait la vivacité du modèle et l'on perdrait exactement la part qu'on
+cherche à réduire — l'attente de la capture, qui est la plus longue.
+
+Les quatre intervalles se lisent par soustraction, et chacun nomme son
+responsable :
+
+    t_confirmation                   la capture (silence_ms + décodage
+                                     + rassemblement)
+    t_envoi − t_confirmation         l'application
+    t_premier_token − t_envoi        le modèle
+    t_premier_son − t_premier_token  la synthèse
+    t_premier_son                    **ce que la personne a attendu**
+
+Ce qui n'est pas arrivé vaut `None`, jamais zéro. Un tour muet qui annoncerait
+zéro milliseconde de latence serait la meilleure mesure du relevé, et elle
+serait fausse — « je n'ai pas regardé » n'est pas « il n'y a rien »
+(`REPRISE.md` § 4.5).
+
+---- DEUX TOURS NE SE MANGENT PAS ----------------------------------------
+
+Deux phrases rapprochées mettent le second message en attente pendant que le
+premier vole. Le chronomètre tient donc DEUX états : celui qu'on parle
+(`_prochain`, où s'accumulent les compteurs de l'étape 2) et celui qui vole
+(`_courant`, qui reçoit les jetons et les sons). Un envoi qui survient avant la
+fin du précédent **verse le précédent** avec le mot `doublé`, au lieu de
+l'effacer en silence : les tours les plus intéressants de la séance de
+référence sont précisément ceux où la personne a dû reparler.
+
+---- IL NE FAIT JAMAIS TOMBER LA SÉANCE ----------------------------------
+
+Même règle que `core/journal_session.py`, et pour la même raison : un
+instrument qui fait tomber ce qu'il observe est une panne ajoutée à un outil
+de diagnostic. On finirait par le décocher, ce qui est la seule façon sûre de
+n'avoir aucune mesure.
+
+---- ET JAMAIS DE CONTENU -------------------------------------------------
+
+Ces lignes s'écrivent quoi que dise `core.journal_contenu`, qui est DÉCOCHÉ
+sur ce poste. Elles n'ont donc pas le droit de porter un signe de ce qui a été
+dit : les champs sont des nombres, à deux exceptions près — `depuis` et
+`clos` — qui ne prennent leurs valeurs que dans les listes déclarées ici.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from typing import Optional
+
+logger = logging.getLogger("core.reactivite")
+
+# Le nom de la ligne dans le journal de session.
+QUOI = "reactivite"
+
+# LES CINQ INSTANTS DU § 6, DANS L'ORDRE OÙ ILS ARRIVENT. L'ordre n'est pas
+# cosmétique : c'est celui dans lequel on cherche une origine quand le premier
+# manque, et c'est dans cet ordre qu'une ligne se lit.
+INSTANTS = ("t_fin_parole", "t_confirmation", "t_envoi",
+            "t_premier_token", "t_premier_son")
+
+# Ce qui se compte pendant que la personne parle — étape 2, § 4.1.
+COMPTEURS = ("envois_anticipes", "reprises")
+
+# Pourquoi la ligne s'est close. Un vocabulaire FERMÉ, et c'est ce qui garantit
+# qu'aucune phrase de l'utilisateur ne peut s'y glisser.
+CLOS_FINI = "fini"
+CLOS_DOUBLE = "doublé"
+CLOS_SEANCE = "séance terminée"
+CLOS = (CLOS_FINI, CLOS_DOUBLE, CLOS_SEANCE)
+
+
+class Chronometre:
+    """Les instants d'un tour, et rien de plus. **Ne lève jamais.**
+
+    Chaque méthode publique est appelée depuis un fil différent — capture,
+    travail du tour, atelier de lecture — d'où le verrou. Il ne protège qu'un
+    petit dictionnaire : l'écriture au journal se fait HORS du verrou, parce
+    qu'elle touche le disque et que personne ne doit attendre derrière elle.
+    """
+
+    def __init__(self, trace=None, horloge=None,
+                 journal: Optional[logging.Logger] = None):
+        self.trace = trace
+        self._horloge = horloge or time.monotonic
+        self.journal = journal or logger
+        self._verrou = threading.Lock()
+        # Le tour qu'on PARLE : il n'existe parfois que par ses compteurs, si
+        # la pause a été observée avant même que la phrase soit scellée.
+        self._prochain: Optional[dict] = None
+        # Le tour qui VOLE : celui qui recevra les jetons et les sons.
+        self._courant: Optional[dict] = None
+        # La dernière ligne versée — pour relire sans rouvrir le journal.
+        self.dernier: dict = {}
+
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _neuf() -> dict:
+        return {"instants": {}, "compteurs": {c: 0 for c in COMPTEURS}}
+
+    def _mien(self) -> dict:
+        """Le tour en cours de parole, créé au besoin. **Sous verrou.**"""
+        if self._prochain is None:
+            self._prochain = self._neuf()
+        return self._prochain
+
+    # -- étape 2 : ce qui se compte pendant qu'on parle -----------------
+    def compter(self, nom: str, n: int = 1) -> None:
+        """Un événement de plus sur le tour qu'on est en train de dire.
+
+        Un nom inconnu est journalisé et ignoré : une faute de frappe dans un
+        compteur ne doit pas coûter la mesure de tout le tour.
+        """
+        try:
+            with self._verrou:
+                compteurs = self._mien()["compteurs"]
+                if nom not in compteurs:
+                    self.journal.debug("⏱ compteur inconnu : %s", nom)
+                    return
+                compteurs[nom] += int(n)
+        except Exception as e:                                # noqa: BLE001
+            self.journal.debug("⏱ compteur %s : %s", nom, e)
+
+    # -- étape 1 : les cinq instants ------------------------------------
+    def parole_finie(self, silence_s: float = 0.0) -> None:
+        """Le rassembleur vient de sceller. Pose la fin de parole ET la
+        confirmation, qui sont le même battement vu de deux côtés.
+
+        `silence_s` est le silence RÉEL, compté par l'écouteur en temps audio
+        (§ 5.3 de `docs/scellement_en_vol.md`) : la fin de parole se déduit de
+        lui, et non d'une horloge murale qui compterait le retard du fil de
+        capture comme du silence.
+
+        Un silence non fini — personne n'a jamais parlé — ne date rien : la
+        fin de parole reste inconnue, et la confirmation devient l'origine.
+        """
+        try:
+            maintenant = float(self._horloge())
+            with self._verrou:
+                instants = self._mien()["instants"]
+                instants["t_confirmation"] = maintenant
+                silence = float(silence_s)
+                if silence == silence and 0.0 <= silence < 1e6:
+                    instants["t_fin_parole"] = maintenant - silence
+        except Exception as e:                                # noqa: BLE001
+            self.journal.debug("⏱ fin de parole : %s", e)
+
+    def envoi(self) -> None:
+        """La phrase part au modèle. C'est ici que le tour parlé devient le
+        tour en vol — et que le précédent, s'il volait encore, est versé."""
+        ligne = None
+        try:
+            with self._verrou:
+                if self._courant is not None:
+                    ligne = self._rendre(self._courant, CLOS_DOUBLE)
+                self._courant = self._prochain or self._neuf()
+                self._prochain = None
+                self._courant["instants"].setdefault(
+                    "t_envoi", float(self._horloge()))
+        except Exception as e:                                # noqa: BLE001
+            self.journal.debug("⏱ envoi : %s", e)
+        if ligne is not None:
+            self._ecrire(ligne)
+
+    def abandon(self) -> None:
+        """La phrase ne partira pas — session arrêtée, cerveau absent.
+
+        Ce qui était mesuré du côté de la parole est JETÉ, et rien n'est
+        journalisé : il n'y a pas eu de tour. Le laisser en place le ferait
+        hériter par le tour suivant, qui afficherait alors la latence de deux
+        phrases — une mesure fausse, c'est-à-dire pire qu'une mesure absente.
+        """
+        try:
+            with self._verrou:
+                self._prochain = None
+        except Exception as e:                                # noqa: BLE001
+            self.journal.debug("⏱ abandon : %s", e)
+
+    def premier_token(self) -> None:
+        """Le connecteur a rendu son premier événement — le modèle a commencé."""
+        self._premier("t_premier_token")
+
+    def premier_son(self) -> None:
+        """Un son sort vraiment de la carte. Daté au lecteur, pas à l'appel
+        qui le demande : entre les deux il y a la synthèse, et c'est
+        justement ce qu'on mesure."""
+        self._premier("t_premier_son")
+
+    def _premier(self, nom: str) -> None:
+        # LE PREMIER GAGNE, et le tour doit déjà être parti. Un son prononcé
+        # hors tour — la phrase d'accueil, un message du panneau — fausserait
+        # la toute première mesure de chaque séance, celle qu'on lit en premier.
+        try:
+            with self._verrou:
+                if self._courant is None:
+                    return
+                self._courant["instants"].setdefault(nom,
+                                                     float(self._horloge()))
+        except Exception as e:                                # noqa: BLE001
+            self.journal.debug("⏱ %s : %s", nom, e)
+
+    def fini(self, clos: str = CLOS_FINI) -> None:
+        """Le tour est terminé : la ligne part au journal."""
+        ligne = None
+        try:
+            with self._verrou:
+                if self._courant is not None:
+                    ligne = self._rendre(self._courant, clos)
+        except Exception as e:                                # noqa: BLE001
+            self.journal.debug("⏱ clôture : %s", e)
+        if ligne is not None:
+            self._ecrire(ligne)
+
+    # ------------------------------------------------------------------
+    def _rendre(self, tour: dict, clos: str) -> dict:
+        """Le tour, en millisecondes depuis son origine. **Sous verrou.**"""
+        self._courant = None
+        instants = tour["instants"]
+        # L'ORIGINE SE CHERCHE DANS L'ORDRE DU § 6. La fin de parole est le
+        # bon zéro ; à défaut la confirmation, à défaut l'envoi. Sans aucun des
+        # trois il n'y a pas de tour à mesurer.
+        origine, depart = "", 0.0
+        for nom in INSTANTS:
+            if nom in instants:
+                origine, depart = nom, instants[nom]
+                break
+        ligne = {nom: (None if nom not in instants
+                       else int(round((instants[nom] - depart) * 1000.0)))
+                 for nom in INSTANTS}
+        ligne.update(tour["compteurs"])
+        ligne["depuis"] = origine or INSTANTS[0]
+        ligne["clos"] = clos if clos in CLOS else CLOS_FINI
+        return ligne
+
+    def _ecrire(self, ligne: dict) -> None:
+        self.dernier = dict(ligne)
+        trace = self.trace
+        if trace is None:
+            return
+        try:
+            trace.tracer(QUOI, **ligne)
+        except Exception as e:                                # noqa: BLE001
+            # MÊME RÈGLE QUE LE JOURNAL DE SESSION : un instrument qui fait
+            # tomber la séance qu'il observe finit par être décoché, et c'est
+            # la seule façon sûre de n'avoir aucune mesure.
+            self.journal.debug("⏱ la mesure n'a pas pu s'écrire : %s", e)
+
+
+# ============================================================================
+# Le point d'observation de la séance
+# ============================================================================
+_LE = Chronometre()
+
+
+def chrono() -> Chronometre:
+    """Le chronomètre de la séance. Toujours un objet, jamais `None` : les
+    quatre couches l'appellent sans avoir à se demander s'il existe."""
+    return _LE
+
+
+def brancher(trace, horloge=None, journal: Optional[logging.Logger] = None
+             ) -> Chronometre:
+    """Branche les mesures sur le journal de la séance qui s'ouvre.
+
+    Rebranche sur un chronomètre NEUF plutôt que de remplacer la trace de
+    l'ancien : une mesure à cheval sur deux séances n'a pas de sens, et son
+    tour en vol appartenait à la séance d'avant.
+    """
+    global _LE
+    _LE = Chronometre(trace=trace, horloge=horloge, journal=journal)
+    return _LE
+
+
+def debrancher() -> None:
+    """Fin de séance : ce qui volait encore est versé, puis plus rien n'est
+    mesuré jusqu'à la prochaine ouverture."""
+    global _LE
+    try:
+        _LE.fini(CLOS_SEANCE)
+    except Exception:                                         # noqa: BLE001
+        pass
+    _LE = Chronometre()
+
+
+__all__ = ["Chronometre", "chrono", "brancher", "debrancher",
+           "INSTANTS", "COMPTEURS", "CLOS", "CLOS_FINI", "CLOS_DOUBLE",
+           "CLOS_SEANCE", "QUOI"]

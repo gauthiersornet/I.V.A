@@ -1,0 +1,17 @@
+{
+  "_": "Il y renvoie, mais il n'y a RIEN : joindre le vide tromperait.",
+  "variables": {
+    "user_prompt": "regarde mon presse-papier",
+    "presse_papier_type_present": "vide",
+    "pieces_jointes": ""
+  },
+  "poignees": {},
+  "action_attendue": {
+    "outil": "flux.transmettre",
+    "arguments": {}
+  },
+  "regle": "presse_papier_vers_prompt",
+  "exige": [
+    "arbitrage"
+  ]
+}

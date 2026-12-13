@@ -1,0 +1,55 @@
+# ============================================================================
+# VocalAgent GUI (gui.py) — dépendances
+#   Installation :  pip install -r requirements_gui.txt
+#   Puis (backend Copilot) :  playwright install msedge
+#
+# Certaines briques sont OPTIONNELLES (commentées) : décommente selon les
+# fonctions voulues. L'appli dégrade proprement si une brique manque.
+# ============================================================================
+
+# --- Base numérique / audio ---
+numpy>=1.21.0
+scipy>=1.9.0
+librosa>=0.10.0
+soundfile>=0.12.0
+sounddevice>=0.4.6          # entrée micro / sortie audio temps réel
+
+# --- Cœur ML (torch) ---
+torch>=2.1.0
+transformers<5              # 5.x casse XTTS/kokoro (isin_mps_friendly supprimé)
+
+# --- STT : Whisper turbo ---
+faster-whisper>=1.0.0
+
+# --- VAD + fin de tour sémantique ---
+silero-vad>=5.1
+onnxruntime>=1.20.0         # turn-detector (models/run-detector)
+
+# --- Vérification locuteur / filtrage écho (barge-in) ---
+pyannote.audio>=3.1.0
+
+# --- TTS ---
+piper-tts>=1.4.0            # voix légère CPU (models/piper/*.onnx)
+kokoro>=0.9.0              # meilleure qualité CPU (voix préset)
+espeakng-loader>=0.2.0     # G2P français pour kokoro (Windows)
+# coqui-tts>=0.24.0        # XTTS (clonage voix, GPU) — optionnel
+
+# --- Backends « gros LLM » ---
+claude-agent-sdk>=0.1.0    # Claude via forfait Max (claude login)
+playwright>=1.40.0         # Copilot M365 piloté (puis: playwright install msedge)
+
+# --- GUI (gui.py) ---
+pystray>=0.19.0            # réduction dans la zone de notification (system tray)
+Pillow>=10.0.0            # éditeur d'image (caviarder/annoter) + captures
+
+# --- LLM local (local_llm.py) — OPTIONNEL ---
+# Mode "python" (GGUF in-process, GBNF natif, vision UI-TARS via mmproj) :
+# llama-cpp-python>=0.3.0
+# Mode "api" (llama.cpp server / LM Studio) : n'a besoin que de 'requests'.
+requests>=2.28.0
+
+# --- Anonymisation de documents (documents.py) — OPTIONNEL par format ---
+# python-docx>=1.1.0       # Word (.docx)
+# pymupdf>=1.24.0          # PDF (.pdf)  [ou pdfplumber]
+# openpyxl>=3.1.0          # Excel (.xlsx)
+# python-pptx>=0.6.23      # PowerPoint (.pptx)

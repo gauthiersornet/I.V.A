@@ -1,0 +1,23 @@
+{
+  "variables": {
+    "user_prompt": "reprends le rapport de mars s'il te plaît",
+    "fichiers_workspace": "rapport-mars.docx, notes.txt, budget.xlsx"
+  },
+  "poignees": {
+    "fichiers": [
+      "rapport-mars.docx",
+      "notes.txt",
+      "budget.xlsx"
+    ]
+  },
+  "action_attendue": {
+    "outil": "fichiers.joindre",
+    "arguments": {
+      "fichier": "rapport-mars.docx"
+    }
+  },
+  "regle": "fichier_cite_vers_prompt",
+  "exige": [
+    "arbitrage"
+  ]
+}

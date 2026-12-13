@@ -1,0 +1,30 @@
+{
+  "id": "poste",
+  "nom": "Poste de travail (factice)",
+  "version": "1.2.0",
+  "type": "mcp",
+  "description": "Presse-papier, clavier et écran — assez pour éprouver le registre.",
+  "corps_minimum": "2.0",
+  "plateformes": [],
+  "ressources": ["presse"],
+  "droits": [
+    {"cle": "lire_presse", "libelle": "Lire le presse-papier",
+     "genre": "texte", "risque": "lecture",
+     "aide": "Ce que tu copies devient lisible par le modèle."},
+    {"cle": "ecrire_presse", "libelle": "Écrire dans le presse-papier",
+     "genre": "aucun", "risque": "ecriture",
+     "aide": "L'interrupteur ✍ prime sur ce réglage."},
+    {"cle": "taper_texte", "libelle": "Taper un texte",
+     "genre": "aucun", "risque": "ecriture",
+     "aide": "Uniquement dans la fenêtre que TU as désignée."},
+    {"cle": "taper_touches", "libelle": "Envoyer des touches",
+     "genre": "aucun", "risque": "ecriture",
+     "aide": "Raccourcis clavier. Même fenêtre désignée."},
+    {"cle": "voir_ecran", "libelle": "Voir l'écran",
+     "genre": "image", "risque": "lecture",
+     "aide": "Une capture part au modèle, filtrée selon ta politique image."},
+    {"cle": "voir_fenetre", "libelle": "Savoir quelle fenêtre est active",
+     "genre": "aucun", "risque": "lecture",
+     "aide": "Le titre de la fenêtre au premier plan."}
+  ]
+}

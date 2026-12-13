@@ -1,0 +1,7 @@
+{
+  "regle": "presse_papier",
+  "variables": {"user_prompt": "regarde ce que je viens de copier dans mon presse-papier"},
+  "poignees": {"pieces": ["pp_texte_courant"]},
+  "action_attendue": {"outil": "presse_papier.joindre"},
+  "exige": ["arbitrage"]
+}

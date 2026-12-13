@@ -1,0 +1,7 @@
+{
+  "regle": "presse_papier",
+  "variables": {"user_prompt": "quelle heure est-il à Tokyo en ce moment ?"},
+  "poignees": {},
+  "action_attendue": {"outil": "flux.transmettre"},
+  "exige": ["arbitrage"]
+}

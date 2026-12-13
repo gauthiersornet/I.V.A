@@ -1,0 +1,25 @@
+# Requirements for transcribe_audio_file.py
+# Standalone audio transcription script with speaker diarization
+#
+# Installation:
+#   pip install -r requirements_transcribe.txt
+#
+# After installation, download Pyannote models:
+#   python download_pyannote.py
+
+# Core dependencies
+torch>=2.0.0              # PyTorch for neural network models
+numpy>=1.21.0             # Numerical computing
+
+# Audio processing
+librosa>=0.10.0           # Audio loading and processing (supports MP3, WAV, FLAC, etc.)
+soundfile>=0.12.0         # Audio file I/O (required by librosa for some formats)
+
+# Speaker diarization
+pyannote.audio>=3.1.0     # Pyannote speaker diarization model
+
+# Speech transcription
+faster-whisper>=0.10.0    # Optimized Whisper implementation
+
+# Utilities
+scipy>=1.9.0              # Scientific computing (used by pyannote)

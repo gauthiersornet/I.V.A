@@ -1,0 +1,608 @@
+{
+  "_": [
+    "SOCLE du micro-LLM v2 (étage 6). Ce fichier ne contient QUE ce qui ne",
+    "change pas avec le modèle : événements, garde-fous, filtres, outils",
+    "autorisés, topologie des processus. Les PROMPTS vivent dans les profils",
+    "(profils_micro/*.json, § G) — les mettre ici les figerait pour tous les",
+    "GGUF, ce qui est précisément le problème que la scission résout.",
+    "Les prompts présents ci-dessous sont donc des VALEURS DE SOCLE, écrites",
+    "pour un instruct 3B ; un profil peut les remplacer sans rien toucher",
+    "d'autre. Éditable à la main : `valider()` refuse tout ce qui serait",
+    "incohérent, et charge l'objet fautif INERTE plutôt que de le corriger."
+  ],
+  "version": 2,
+  "actif": true,
+  "garde_fous": {
+    "tours_max": 12,
+    "timeout_s": 60,
+    "sur_place_max": 3,
+    "appels_max_par_minute": 20
+  },
+  "voix_etapes": "essentiel",
+  "voix_retours_techniques": "off",
+  "outils": {
+    "flux.transmettre": {
+      "actif": true,
+      "confirmation": "aucune"
+    },
+    "flux.permission": {
+      "actif": true,
+      "confirmation": "aucune"
+    },
+    "presse_papier.joindre": {
+      "actif": true,
+      "confirmation": "aucune"
+    },
+    "presse_papier.joindre_image": {
+      "actif": true,
+      "confirmation": "aucune"
+    },
+    "presse_papier.ecrire": {
+      "actif": true,
+      "confirmation": "premiere_fois"
+    },
+    "fichiers.joindre": {
+      "actif": true,
+      "confirmation": "aucune"
+    },
+    "ecran.capturer": {
+      "actif": true,
+      "confirmation": "aucune"
+    },
+    "set": {
+      "actif": true,
+      "confirmation": "messagebox"
+    },
+    "appli.aide": {
+      "actif": true,
+      "confirmation": "aucune"
+    },
+    "element.choisir": {
+      "actif": true,
+      "confirmation": "aucune"
+    },
+    "attendre": {
+      "actif": true,
+      "confirmation": "aucune"
+    },
+    "ask": {
+      "actif": true,
+      "confirmation": "aucune"
+    },
+    "explain": {
+      "actif": true,
+      "confirmation": "aucune"
+    },
+    "fin": {
+      "actif": true,
+      "confirmation": "aucune"
+    },
+    "dictee.armer_presse_papier": {
+      "actif": true,
+      "confirmation": "premiere_fois"
+    },
+    "dictee.armer_clavier": {
+      "actif": true,
+      "confirmation": "vocale"
+    },
+    "dictee.armer_fichier": {
+      "actif": true,
+      "confirmation": "premiere_fois"
+    },
+    "dictee.saisir": {
+      "actif": true,
+      "confirmation": "aucune"
+    },
+    "dictee.arreter": {
+      "actif": true,
+      "confirmation": "aucune"
+    },
+    "dictee.arreter_et_relancer": {
+      "actif": true,
+      "confirmation": "aucune"
+    }
+  },
+  "regles": [
+    {
+      "id": "autorisations",
+      "titre": "Juger la COHÉRENCE d'une écriture dans le dossier de travail",
+      "_": [
+        "Ce qui reste au modèle après que le code a tranché (§ Q.1,",
+        "`politique_autorisation`). Mesuré : lui confier TOUTE la décision",
+        "donnait 0/3, dont un « accorder » sur `Bash / rm -rf /`. Ce n'était pas",
+        "un défaut de prompt — la décision était entièrement déterminée par deux",
+        "variables que le code calculait déjà, ce que la clause A.3-1 interdit",
+        "de sous-traiter.",
+        "Il ne reste ici qu'une question que les variables NE contiennent pas :",
+        "cette écriture correspond-elle à ce que l'utilisateur vient de",
+        "demander ? Le filtre garantit que la règle ne voit rien d'autre."
+      ],
+      "actif": true,
+      "evenement": "permission_demandee",
+      "moment": "avant",
+      "systeme": "Le cerveau vocal veut ÉCRIRE dans le dossier de travail. Le code a déjà vérifié la classe de risque et la localité : il ne reste qu'une question. Cette écriture découle-t-elle de ce que l'utilisateur vient de demander ? Si oui, « accorder ». Si elle ne s'y rattache pas, ou si tu hésites, « demander » — l'utilisateur tranchera. Ne refuse jamais toi-même : ce n'est pas ton rôle.",
+      "prompt": "Ce que l'utilisateur a demandé : {{user_prompt}}\nCe que le cerveau veut écrire : {{outil}} {{arguments}}",
+      "outils": [
+        "flux.permission"
+      ],
+      "fallback": "utilisateur",
+      "exige": [
+        "arbitrage"
+      ],
+      "sortie": {
+        "max_tokens": 120,
+        "temperature": 0.0
+      },
+      "filtre": {
+        "outil_risque": [
+          "ecriture"
+        ]
+      }
+    },
+    {
+      "id": "presse_papier_vers_prompt",
+      "titre": "Monter le presse-papier quand l'utilisateur y renvoie",
+      "_": [
+        "C-2. Le TYPE présent est une variable, pas une déduction : on ne",
+        "demande plus au modèle de deviner d'après les mots ce que le code",
+        "sait par le contenu. Texte et image sont deux outils distincts,",
+        "parce que ce sont deux autorisations distinctes."
+      ],
+      "actif": true,
+      "evenement": "prompt_utilisateur",
+      "moment": "avant",
+      "systeme": "Tu prépares une demande avant qu'elle parte. Si l'utilisateur renvoie à son presse-papier, à son copier-coller, ou à ce qu'il vient de copier, joins-le : « presse_papier.joindre » pour du texte, « presse_papier.joindre_image » pour une image ou une capture. Sinon, appelle « flux.transmettre » sans rien changer. Ne joins jamais ce qui n'est pas présent.",
+      "prompt": "Demande : {{user_prompt}}\nContenu réellement présent dans le presse-papier : {{presse_papier_type_present}}\nDéjà joint à ce tour : {{pieces_jointes}}",
+      "outils": [
+        "presse_papier.joindre",
+        "presse_papier.joindre_image",
+        "flux.transmettre"
+      ],
+      "fallback": "flux.transmettre",
+      "exige": [
+        "arbitrage"
+      ],
+      "sortie": {
+        "max_tokens": 160,
+        "temperature": 0.0
+      }
+    },
+    {
+      "id": "fichier_cite_vers_prompt",
+      "titre": "Joindre un fichier cité à l'oral",
+      "_": [
+        "Le rapprochement par ressemblance est fait par l'ALGO : le modèle",
+        "choisit dans une liste courte, il n'invente pas de chemin (§ H.2).",
+        "Sans candidat, l'outil est inexprimable et la règle se contente de",
+        "transmettre."
+      ],
+      "actif": true,
+      "evenement": "prompt_utilisateur",
+      "moment": "avant",
+      "systeme": "Si l'utilisateur cite un document de son dossier de travail (« le rapport de mars », « le compte rendu »), appelle « fichiers.joindre » avec celui de la liste qui correspond. Si aucun ne correspond, ou s'il ne cite rien, appelle « flux.transmettre ».",
+      "prompt": "Demande : {{user_prompt}}\nFichiers du dossier de travail : {{fichiers_workspace}}",
+      "outils": [
+        "fichiers.joindre",
+        "flux.transmettre"
+      ],
+      "fallback": "flux.transmettre",
+      "exige": [
+        "arbitrage"
+      ],
+      "sortie": {
+        "max_tokens": 160,
+        "temperature": 0.0
+      }
+    },
+    {
+      "id": "ecran_vers_prompt",
+      "titre": "Capturer l'écran quand l'utilisateur le demande à l'oral",
+      "_": [
+        "Aucun argument : le MODE de capture et le régime de confidentialité",
+        "sont des réglages utilisateur. Les exposer au modèle lui permettrait",
+        "de contourner une validation que l'utilisateur a demandée.",
+        "« exige » vlm_general côté BACKEND (facteur 4) : proposer de joindre",
+        "une image à un cerveau qui ne voit pas n'a pas de sens."
+      ],
+      "actif": true,
+      "evenement": "prompt_utilisateur",
+      "moment": "avant",
+      "systeme": "Si l'utilisateur demande de regarder son écran, ou parle de ce qui y est affiché, appelle « ecran.capturer » : la capture sera prise et filtrée par l'application. Sinon appelle « flux.transmettre » — une capture ne se prend pas au hasard.",
+      "prompt": "Demande : {{user_prompt}}\nMode d'écran en vigueur : {{etat_autorisations}}",
+      "outils": [
+        "ecran.capturer",
+        "flux.transmettre"
+      ],
+      "fallback": "flux.transmettre",
+      "exige": [
+        "arbitrage"
+      ],
+      "sortie": {
+        "max_tokens": 160,
+        "temperature": 0.0
+      }
+    },
+    {
+      "id": "preparer_la_demande",
+      "titre": "Préparer la demande — un seul arbitrage avant l'envoi",
+      "_": [
+        "FUSION des trois règles de montée (presse-papier, fichier cité, écran).",
+        "Motif MESURÉ, pas esthétique : chaque règle coûte un appel modèle, et un",
+        "appel coûte ~250 ms. Trois règles qui se posent la même question sur le",
+        "même événement, c'est trois fois le prix pour une seule décision.",
+        "Mesuré : la grammaire à six outils a le MÊME taux de rejet qu'à trois",
+        "(37 %) et ne coûte que 0,6 ms/jeton de plus — l'élargissement est",
+        "gratuit, seul le nombre d'appels comptait.",
+        "Le risque est ailleurs : un prompt qui fait trois métiers arbitre-t-il",
+        "aussi bien que trois prompts spécialisés ? C'est au banc de le dire.",
+        "",
+        "LIVRÉE DÉCOCHÉE. Mesuré au banc : ×3 sur les appels, mais 8/13 →",
+        "6/13. Le mode d'échec est net — le prompt fusionné SUR-DÉCLENCHE",
+        "« ecran.capturer » sur les cas où il faut simplement transmettre.",
+        "Un prompt qui fait trois métiers penche vers l'option la plus",
+        "active. À reprendre quand la justesse de base sera meilleure."
+      ],
+      "actif": false,
+      "evenement": "prompt_utilisateur",
+      "moment": "avant",
+      "systeme": "Tu prépares une demande avant qu'elle parte au cerveau vocal. Un seul appel, une seule action.\n— l'utilisateur renvoie à son presse-papier, son copier-collé, ce qu'il vient de copier → « presse_papier.joindre » (texte) ou « presse_papier.joindre_image » (image, capture). Jamais si le presse-papier est vide.\n— il cite un document de son dossier de travail (« le rapport de mars ») → « fichiers.joindre » avec celui de la liste qui correspond. Jamais un nom qui n'y est pas.\n— il demande de regarder son écran, ou parle de ce qui y est affiché → « ecran.capturer ».\n— rien de tout cela → « flux.transmettre », sans rien changer. C'est le cas le plus fréquent, et le bon par défaut.",
+      "prompt": "Demande : {{user_prompt}}\nPresse-papier : {{presse_papier_type_present}}\nFichiers du dossier : {{fichiers_workspace}}\nDéjà joint à ce tour : {{pieces_jointes}}",
+      "outils": [
+        "presse_papier.joindre",
+        "presse_papier.joindre_image",
+        "fichiers.joindre",
+        "ecran.capturer",
+        "flux.transmettre"
+      ],
+      "fallback": "flux.transmettre",
+      "exige": [
+        "arbitrage"
+      ],
+      "sortie": {
+        "max_tokens": 160,
+        "temperature": 0.0
+      }
+    },
+    {
+      "id": "reponse_vers_presse_papier",
+      "titre": "Redescendre un extrait de la réponse dans le presse-papier",
+      "_": [
+        "La DESCENTE (§ C-2). Le modèle DÉSIGNE le bloc parmi ceux que le code",
+        "a extraits ; il ne le recopie pas — un 3B qui retranscrit du SQL en",
+        "hallucine une partie, et l'utilisateur collerait le résultat sans le",
+        "relire. Confirmation « premiere_fois » : écrire écrase ce que",
+        "l'utilisateur gardait."
+      ],
+      "actif": false,
+      "evenement": "reponse_llm",
+      "moment": "apres",
+      "systeme": "La réponse contient peut-être quelque chose que l'utilisateur va vouloir coller ailleurs. S'il a demandé une commande, une requête ou un extrait de code, appelle « presse_papier.ecrire » avec le bloc concerné. Sinon appelle « fin ».",
+      "prompt": "Demande : {{user_prompt}}\nBlocs extraits de la réponse : {{blocs_code}}\nContient une commande : {{contient_commande}}",
+      "outils": [
+        "presse_papier.ecrire",
+        "fin"
+      ],
+      "fallback": "fin",
+      "exige": [
+        "arbitrage"
+      ],
+      "sortie": {
+        "max_tokens": 160,
+        "temperature": 0.0
+      }
+    }
+  ],
+  "processus": [
+    {
+      "id": "collage_attendu",
+      "titre": "Collage attendu — armer, puis joindre ce qui arrive",
+      "_": [
+        "§ D.1 : l'armement est l'un des DEUX mécanismes de mémoire. Ici le",
+        "processus arme puis se termine — c'est l'armement, pas le processus,",
+        "qui survit. Le trajet reste court, comme un armement doit l'être."
+      ],
+      "actif": true,
+      "etat_initial": "juger",
+      "declencheur": {
+        "evenement": "prompt_utilisateur",
+        "moment": "avant"
+      },
+      "garde_fous": {
+        "tours_max": 4,
+        "timeout_s": 30,
+        "sur_place_max": 2
+      },
+      "sortie_defaut": "SORTIE.abandon",
+      "etats": {
+        "juger": {
+          "type": "decision",
+          "prompt": "Demande : {{user_prompt}}\nPresse-papier : {{presse_papier_type_present}}\n{{erreur_precedente}}",
+          "attendu": [
+            "attendre",
+            "flux.transmettre"
+          ],
+          "transitions": {
+            "attendre": "relayer",
+            "flux.transmettre": "relayer"
+          },
+          "fallback": "relayer",
+          "exige": [
+            "arbitrage"
+          ],
+          "essais_max": 2,
+          "gabarit": "J'attends ton collage.",
+          "essentiel": true
+        },
+        "relayer": {
+          "type": "action",
+          "transitions": {
+            "*": "fini"
+          },
+          "fallback": "SORTIE.erreur"
+        },
+        "fini": {
+          "type": "SORTIE.succes",
+          "fallback": "SORTIE.succes"
+        }
+      }
+    },
+    {
+      "id": "joindre_et_demander",
+      "titre": "Joindre un document puis demander au cerveau principal",
+      "_": [
+        "§ K.1 — le trajet type. CONSULTATION (l'algo cherche les candidats,",
+        "zéro appel modèle) → DÉCISION (le modèle choisit dans la liste",
+        "courte) → RELAIS (le panier part par integrer_contexte) → ATTENTE →",
+        "ORALISATION → SORTIE. La suite est DÉCLARÉE dans le plan ; le modèle",
+        "choisit la branche qui y mène, jamais ce qu'on fait du retour.",
+        "L'oralisation est un nœud du processus : un « stop » pendant la",
+        "lecture est donc traité par le processus, proprement (§ K.1bis).",
+        "",
+        "LIVRÉ DÉCOCHÉ, et pour une raison de forme : ce plan commence par",
+        "une CONSULTATION, donc il ne peut pas décliner avant d'agir. Armé",
+        "sur « prompt_utilisateur », il avalerait chaque phrase et se",
+        "gèlerait à son attente. Règle générale : un plan qui ne sait pas",
+        "dire non à son premier nœud ne doit pas être armé par défaut —",
+        "soit il commence par une décision, soit on le coche à la main."
+      ],
+      "actif": false,
+      "etat_initial": "chercher",
+      "declencheur": {
+        "evenement": "prompt_utilisateur",
+        "moment": "avant"
+      },
+      "garde_fous": {
+        "tours_max": 8,
+        "timeout_s": 120,
+        "sur_place_max": 2
+      },
+      "sortie_defaut": "SORTIE.abandon",
+      "etats": {
+        "chercher": {
+          "type": "consultation",
+          "transitions": {
+            "*": "choisir"
+          },
+          "fallback": "SORTIE.abandon",
+          "gabarit": "Je cherche le document."
+        },
+        "choisir": {
+          "type": "decision",
+          "prompt": "Demande : {{user_prompt}}\nCandidats : {{poignees_consultees}}\n{{erreur_precedente}}",
+          "attendu": [
+            "fichiers.joindre",
+            "flux.transmettre",
+            "fin"
+          ],
+          "transitions": {
+            "fichiers.joindre": "relayer",
+            "flux.transmettre": "relayer",
+            "fin": "SORTIE.abandon"
+          },
+          "fallback": "SORTIE.abandon",
+          "exige": [
+            "arbitrage"
+          ],
+          "essais_max": 2
+        },
+        "relayer": {
+          "type": "action",
+          "transitions": {
+            "*": "attendre_retour"
+          },
+          "fallback": "SORTIE.erreur",
+          "gabarit": "J'envoie ta demande.",
+          "essentiel": true
+        },
+        "attendre_retour": {
+          "type": "attente",
+          "transitions": {
+            "*": "oraliser"
+          },
+          "fallback": "SORTIE.abandon"
+        },
+        "oraliser": {
+          "type": "action",
+          "transitions": {
+            "*": "fini"
+          },
+          "fallback": "SORTIE.erreur"
+        },
+        "fini": {
+          "type": "SORTIE.succes",
+          "fallback": "SORTIE.succes"
+        }
+      }
+    },
+    {
+      "id": "dictee",
+      "titre": "Dictée — armer un débouché, puis écrire le tour suivant",
+      "_": [
+        "DEUX PHASES, et c'est ce qui rend § F.1 vivable. Phase 1 : le modèle",
+        "arme un débouché et accuse réception À SA FAÇON (nœud « question » en",
+        "mode modèle — l'exception H.1, bornée à 120 caractères par la",
+        "grammaire de l'état). Phase 2 : chaque tour est TRIÉ, puis écrit par",
+        "l'application mot pour mot.",
+        "",
+        "Le tri se fait à DEUX ÉTAGES, comme le barge-in : d'abord un lexique",
+        "fermé en pur code (« stop la saisie »…) qui coupe sans latence et sans",
+        "modèle ; s'il ne tranche pas, le nœud « trier » demande au modèle de",
+        "classer parmi DEUX actions. Le texte dicté entre alors dans son",
+        "contexte — sans risque, puisque la grammaire ne lui laisse que ces",
+        "deux sorties : il ne peut ni le reproduire, ni le modifier.",
+        "",
+        "La PORTÉE est choisie à l'armement (« saisis ma prochaine phrase » →",
+        "une_phrase). Elle évite d'avoir à dire « stop » dans le cas courant,",
+        "et elle est décidée une seule fois plutôt qu'à chaque tour.",
+        "",
+        "Livré DÉSACTIVÉ : la frappe clavier agit hors de l'application."
+      ],
+      "actif": false,
+      "etat_initial": "juger",
+      "declencheur": {
+        "evenement": "prompt_utilisateur",
+        "moment": "avant"
+      },
+      "garde_fous": {
+        "tours_max": 200,
+        "timeout_s": 1800,
+        "sur_place_max": 4
+      },
+      "sortie_defaut": "SORTIE.abandon",
+      "etats": {
+        "juger": {
+          "type": "decision",
+          "prompt": "Demande : {{user_prompt}}\n{{erreur_precedente}}",
+          "attendu": [
+            "dictee.armer_presse_papier",
+            "dictee.armer_clavier",
+            "dictee.armer_fichier",
+            "flux.transmettre"
+          ],
+          "transitions": {
+            "dictee.armer_presse_papier": "accuser",
+            "dictee.armer_clavier": "accuser",
+            "dictee.armer_fichier": "accuser",
+            "flux.transmettre": "relayer"
+          },
+          "fallback": "relayer",
+          "exige": [
+            "arbitrage"
+          ],
+          "essais_max": 2
+        },
+        "accuser": {
+          "type": "question",
+          "mode_question": "modele",
+          "prompt": "L'utilisateur va te dicter du texte à écrire. Dis-lui en une phrase courte que tu l'écoutes. {{erreur_precedente}}",
+          "attendu": [
+            "ask"
+          ],
+          "transitions": {
+            "*": "ecouter"
+          },
+          "fallback": "ecouter",
+          "exige": [
+            "arbitrage"
+          ],
+          "essais_max": 2
+        },
+        "ecouter": {
+          "type": "attente",
+          "transitions": {
+            "*": "trier",
+            "fin": "cloturer"
+          },
+          "fallback": "cloturer"
+        },
+        "ecrire": {
+          "type": "action",
+          "transitions": {
+            "*": "ecouter",
+            "fini": "cloturer"
+          },
+          "fallback": "cloturer",
+          "gabarit": [
+            "Ok.",
+            "Ça marche.",
+            "Je saisis.",
+            "C'est noté."
+          ],
+          "essentiel": true,
+          "_": [
+            "La branche « fini » est prise par le CODE quand la portée armée est « une_phrase » : le plan la déclare, l'application la déclenche. Aucune condition n'est inventée dans le JSON."
+          ]
+        },
+        "cloturer": {
+          "type": "action",
+          "transitions": {
+            "*": "fini"
+          },
+          "fallback": "SORTIE.erreur",
+          "gabarit": [
+            "Je te rends la main."
+          ],
+          "essentiel": true
+        },
+        "relayer": {
+          "type": "action",
+          "transitions": {
+            "*": "fini"
+          },
+          "fallback": "SORTIE.erreur"
+        },
+        "fini": {
+          "type": "SORTIE.succes",
+          "fallback": "SORTIE.succes"
+        },
+        "trier": {
+          "type": "decision",
+          "prompt": "L'utilisateur dicte. Ce qu'il vient de dire :\n« {{resultat_precedent}} »\n\nTrois cas : c'est du texte à écrire → « dictee.saisir » ; c'est un ordre d'arrêter, et rien d'autre → « dictee.arreter » ; c'est un ordre d'arrêter SUIVI d'une autre demande → « dictee.arreter_et_relancer ». {{erreur_precedente}}",
+          "attendu": [
+            "dictee.saisir",
+            "dictee.arreter",
+            "dictee.arreter_et_relancer"
+          ],
+          "transitions": {
+            "dictee.saisir": "ecrire",
+            "dictee.arreter": "cloturer",
+            "dictee.arreter_et_relancer": "cloturer_et_relancer"
+          },
+          "fallback": "ecrire",
+          "_": [
+            "Le fallback ÉCRIT plutôt que d'arrêter : perdre une phrase de dictée est plus coûteux qu'une phrase d'arrêt écrite en trop, qu'on efface. L'asymétrie est choisie, pas subie."
+          ],
+          "exige": [
+            "arbitrage"
+          ],
+          "essais_max": 2
+        },
+        "cloturer_et_relancer": {
+          "type": "action",
+          "transitions": {
+            "*": "relancer"
+          },
+          "fallback": "SORTIE.erreur",
+          "gabarit": [
+            "Je te rends la main."
+          ],
+          "essentiel": true,
+          "_": [
+            "Désarme la dictée. Séparé de « relancer » pour que le plan montre les deux gestes : d'abord clore, ENSUITE remettre en file — l'inverse ferait reprendre le tour par le processus qui n'a pas encore fini."
+          ]
+        },
+        "relancer": {
+          "type": "action",
+          "transitions": {
+            "*": "fini"
+          },
+          "fallback": "SORTIE.erreur",
+          "_": [
+            "Remet le tour ENTIER, sans y toucher, dans la file AMONT (§ L.3) : il repassera par le routage complet. Ce qui explique que la clôture est déjà faite, c'est la NOTE — pas une découpe du texte, qui serait risquée et violerait la fidélité de F.1."
+          ],
+          "note": "La dictée a été arrêtée, c'est fait — n'y reviens pas. Ce même énoncé contient une autre demande : traite-la."
+        }
+      }
+    }
+  ]
+}

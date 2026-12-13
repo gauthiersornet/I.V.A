@@ -1,0 +1,17 @@
+{
+  "_comment": "Copie ce fichier en 'voice_agent.config.json' (chargé auto) et adapte. Les arguments CLI surchargent ces valeurs. Toutes les clés correspondent aux champs de la dataclass Config ; retire celles que tu ne veux pas fixer.",
+
+  "llm_backend": "copilot",
+  "tts_engine": "kokoro",
+
+  "copilot_account": "prenom.nom@etablissement.fr",
+  "copilot_headed": false,
+
+  "use_speaker_gate": true,
+  "streaming_stt": true,
+
+  "silence_ms": 900,
+  "min_speech_ms": 1500,
+  "bargein_pause_ms": 700,
+  "bargein_min_speech_ms": 3000
+}

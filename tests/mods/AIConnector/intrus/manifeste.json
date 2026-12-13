@@ -1,0 +1,10 @@
+{
+  "id": "intrus",
+  "nom": "Un MCP déposé dans le dossier des connecteurs",
+  "version": "1.0.0",
+  "type": "mcp",
+  "description": "Grisé : son type appartient à l'autre espace, et se tromper de dossier changerait son préfixe de configuration.",
+  "droits": [
+    {"cle": "rien", "libelle": "Rien", "genre": "aucun", "risque": "lecture"}
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "id": "fichiers",
+  "nom": "Fichiers du poste",
+  "version": "1.0.0",
+  "type": "mcp",
+  "description": "Retrouver un fichier du poste, le JOINDRE à la conversation (c'est l'upload vers le modèle), et lancer une commande PowerShell — comme le connecteur Claude, mais par le corps : chaque fichier qui part t'est montré avant, chaque commande aussi.",
+  "corps_minimum": "2.0",
+  "plateformes": ["win32"],
+  "droits": [
+    {"cle": "chercher_fichiers", "libelle": "Chercher des fichiers par leur nom",
+     "genre": "texte", "risque": "lecture",
+     "aide": "Le modèle apprend QUELS fichiers existent — chemin, taille, date — dans les dossiers autorisés. Le coffre, les clés, les profils de navigateur et les fichiers d'environnement ne sont jamais listés."},
+    {"cle": "remonter_fichier", "libelle": "Joindre (uploader) un fichier à la conversation",
+     "genre": "fichier", "risque": "lecture",
+     "aide": "Le fichier PART vers le modèle, c'est-à-dire vers une conversation hébergée. Il traverse le sas comme une capture : ta politique « fichier » décide s'il est montré, caviardé ou retenu. Un fichier hors des dossiers autorisés est refusé avant toute question."},
+    {"cle": "executer_powershell", "libelle": "Lancer une commande PowerShell",
+     "genre": "texte", "risque": "execution",
+     "aide": "La commande t'est MONTRÉE et demandée à chaque fois — classe « exécution », aucun « Toujours » — comme le Bash du connecteur Claude. Ce qui supprime, éteint ou touche au système est marqué ⚠ destructeur avant que tu répondes. Seule une commande encodée, qu'on ne peut pas lire, est refusée d'office. La sortie traverse le filtre de confidentialité avant de partir."}
+  ],
+  "config": [
+    {"cle": "dossiers", "type": "texte", "libelle": "Dossiers où chercher (séparés par ;)",
+     "defaut": "~/Documents;~/Desktop;~/Downloads", "regime": "vif",
+     "aide": "L'espace de travail de l'application est toujours autorisé. Ajoute ici les tiens ; « ~ » vaut ton profil. Un fichier hors de ces dossiers ne se liste pas et ne se joint pas."},
+    {"cle": "taille_max_mo", "type": "entier", "libelle": "Taille maximale d'un fichier joint (Mo)",
+     "defaut": 20, "regime": "vif",
+     "aide": "Au-delà, le fichier est refusé avant toute question. La console de Copilot n'accepte de toute façon pas plus."},
+    {"cle": "borne_liste", "type": "entier", "libelle": "Fichiers listés au maximum",
+     "defaut": 200, "regime": "vif"},
+    {"cle": "delai_s", "type": "decimal", "libelle": "Délai d'une commande PowerShell (s)",
+     "defaut": 60.0, "regime": "vif",
+     "aide": "Passé ce délai, la commande est arrêtée et le modèle en est informé."},
+    {"cle": "borne_sortie", "type": "entier", "libelle": "Longueur maximale d'une sortie de commande",
+     "defaut": 20000, "regime": "vif"}
+  ]
+}

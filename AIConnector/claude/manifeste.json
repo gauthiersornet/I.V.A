@@ -1,0 +1,192 @@
+{
+  "id": "claude",
+  "nom": "Claude (Agent SDK)",
+  "version": "1.0.0",
+  "type": "ai",
+  "description": "Claude piloté par le Claude Agent SDK. Il est DÉJÀ agentique : le SDK tient la boucle et ses propres outils, et remonte chaque demande d'autorisation au corps, qui applique la politique réglée ici.",
+  "corps_minimum": "2.0",
+  "dependances": [
+    "claude_agent_sdk"
+  ],
+  "angles_morts": [
+    "Les outils INTERNES du SDK — lire un fichier, lancer une commande, charger une page, déléguer à un sous-agent — entrent dans le contexte du modèle sans passer par le corps. Ce journal ne les voit pas, et aucun journal du corps ne le pourra : c'est la contrepartie de leur exécution hors sas."
+  ],
+  "droits": [
+    {
+      "cle": "lire_fichier",
+      "libelle": "Lire des fichiers",
+      "risque": "lecture",
+      "portee": "locale",
+      "genre": "aucun",
+      "defaut": "demander",
+      "aide": "Read, Glob, Grep, NotebookRead. Le résultat entre dans le modèle SANS passer par le sas — le corps n'en voit pas un octet (§ 2.1)."
+    },
+    {
+      "cle": "ecrire_fichier",
+      "libelle": "Écrire et modifier des fichiers",
+      "risque": "ecriture",
+      "portee": "locale",
+      "genre": "aucun",
+      "defaut": "demander",
+      "aide": "Write, Edit, NotebookEdit. Limité au dossier de travail ci-dessous, sauf si tu l'élargis."
+    },
+    {
+      "cle": "executer",
+      "libelle": "Exécuter des commandes",
+      "risque": "execution",
+      "portee": "locale",
+      "genre": "aucun",
+      "defaut": "demander",
+      "aide": "Bash, BashOutput, KillShell. Jamais mémorisable : la classe « exécution » n'accepte aucun blanc-seing, quel que soit le réglage (§ 3.3)."
+    },
+    {
+      "cle": "aller_sur_le_web",
+      "libelle": "Aller sur le web",
+      "risque": "reseau",
+      "portee": "sortante",
+      "genre": "aucun",
+      "defaut": "demander",
+      "aide": "WebSearch, WebFetch. Ce droit fait SORTIR une requête du poste — et son contenu ne passe par aucun sas."
+    },
+    {
+      "cle": "deleguer",
+      "libelle": "Déléguer à un sous-agent",
+      "risque": "execution",
+      "portee": "locale",
+      "genre": "aucun",
+      "defaut": "demander",
+      "aide": "Task. Un sous-agent lance ses propres outils : chacun de SES appels repasse par cette même porte, un par un."
+    },
+    {
+      "cle": "noter",
+      "libelle": "Tenir sa liste de tâches",
+      "risque": "lecture",
+      "portee": "locale",
+      "genre": "aucun",
+      "defaut": "demander",
+      "aide": "TodoWrite. Sans effet hors du SDK ; réponds « Toujours » une fois et il ne redemande plus de la session."
+    },
+    {
+      "cle": "prendre_la_parole",
+      "libelle": "Me revenir de lui-même",
+      "risque": "lecture",
+      "portee": "locale",
+      "genre": "aucun",
+      "defaut": "demander",
+      "aide": "Quand il lance un travail de fond — un sous-agent, une commande longue — il peut SONNER à la fin pour te rendre le résultat, au lieu d'attendre que tu le relances. Il ne prend jamais la parole lui-même : il se met en file, et le corps lui donne le tour quand tu ne parles pas."
+    }
+  ],
+  "config": [
+    {
+      "cle": "auth",
+      "type": "choix",
+      "libelle": "Authentification",
+      "options": [
+        "abonnement",
+        "cle_api"
+      ],
+      "defaut": "abonnement",
+      "regime": "reconnexion",
+      "aide": "« abonnement » : la session ouverte par `claude login` — rien à saisir, rien à écrire. « cle_api » : facturé au jeton, et la clé est demandée à l'usage sans jamais être écrite (§ 11.3)."
+    },
+    {
+      "cle": "cle_api",
+      "type": "secret",
+      "libelle": "Clé API Anthropic",
+      "regime": "reconnexion",
+      "aide": "Demandée seulement si l'authentification est réglée sur « cle_api ». Gardée le temps de la session, jamais enregistrée."
+    },
+    {
+      "cle": "modele",
+      "type": "choix",
+      "libelle": "Modèle",
+      "options": [
+        "",
+        "claude-fable-5",
+        "claude-opus-5",
+        "claude-sonnet-5",
+        "claude-haiku-4-5"
+      ],
+      "defaut": "",
+      "attente": "(défaut du CLI)",
+      "regime": "reconnexion",
+      "aide": "Vide = ce que le CLI choisit, ce qui suit les nouveaux modèles sans qu'on maintienne cette liste. Fable 5 est le plus capable et le plus cher ; Opus 5 le bon défaut pour du travail agentique ; Haiku pour ce qui doit aller vite. Un modèle absent de la liste peut être imposé par le CLI lui-même."
+    },
+    {
+      "cle": "effort",
+      "type": "choix",
+      "libelle": "Effort",
+      "options": [
+        "auto",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "defaut": "medium",
+      "regime": "reconnexion",
+      "aide": "En conversation VOCALE, la profondeur se paie en silence : chaque palier au-dessus de « medium » ajoute des secondes pendant lesquelles personne ne parle. Part avec l'ouverture de la session — reconnecte le cerveau pour qu'il morde."
+    },
+    {
+      "cle": "reflexion",
+      "type": "choix",
+      "libelle": "Réflexion",
+      "options": [
+        "auto",
+        "adaptive",
+        "disabled"
+      ],
+      "defaut": "auto",
+      "regime": "reconnexion",
+      "aide": "« auto » ne passe rien et laisse le CLI décider."
+    },
+    {
+      "cle": "sans_trace_exige",
+      "type": "booleen",
+      "libelle": "Exiger une session sans trace",
+      "defaut": true,
+      "regime": "reconnexion",
+      "aide": "Coché, la session est ISOLÉE et la promesse est MESURABLE : aucun settings.json du poste (donc aucune règle d'auto-accord héritée), aucun serveur MCP tiers, aucune reprise de conversation, aucune compétence chargée — et la transcription écrite par le CLI est supprimée à la fermeture. Ce que le fournisseur conserve de son côté ne nous appartient pas et n'est pas déclaré ici. Décoché, la garantie du § 7.3 tombe : le canal d'outils reste FERMÉ et la passerelle désarmée ; le cerveau reste utilisable en conversation seule."
+    },
+    {
+      "cle": "sonnerie",
+      "type": "choix",
+      "libelle": "Ce qui le fait sonner",
+      "options": [
+        "taches",
+        "taches_et_notifications",
+        "jamais"
+      ],
+      "defaut": "taches",
+      "regime": "vif",
+      "aide": "« taches » : il sonne quand un travail de fond se termine — c'est le cas qui rend « je lance ça et je reviens vers toi » tenable. « taches_et_notifications » ajoute les notifications du CLI, plus nombreuses et plus bavardes. « jamais » : il ne revient que si tu lui parles. Le droit « Me revenir de lui-même » reste au-dessus : décoché, rien ne sonne quel que soit ce réglage."
+    },
+    {
+      "cle": "dossier",
+      "type": "dossier",
+      "libelle": "Dossier de travail",
+      "defaut": "agent_workspace",
+      "regime": "reconnexion",
+      "aide": "Là où le SDK lit et écrit quand tu l'y autorises. Un dossier dédié limite ce qu'une commande mal comprise peut atteindre : un chemin qui en sort relève le risque et repose la question, même si tu avais ouvert le droit."
+    },
+    {
+      "cle": "tours_max",
+      "type": "entier",
+      "libelle": "Tours du SDK par salve",
+      "defaut": 30,
+      "regime": "reconnexion",
+      "avance": true,
+      "aide": "Garde-fou interne au SDK, distinct de celui de l'orchestrateur : au-delà, quelque chose ne converge pas et laisser tourner coûte des jetons sans rien produire."
+    },
+    {
+      "cle": "budget_usd",
+      "type": "decimal",
+      "libelle": "Budget par tour (USD)",
+      "defaut": 0.0,
+      "regime": "reconnexion",
+      "avance": true,
+      "aide": "0 = aucun plafond. N'a de sens qu'en authentification « cle_api » : l'abonnement ne se facture pas au jeton."
+    }
+  ]
+}
