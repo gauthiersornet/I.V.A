@@ -91,7 +91,7 @@ python tests\lots.py reco parole
 python tests\lots.py
 ```
 
-Les 4485 critères doivent rester verts — à la réserve près d'`etape6_local`,
+Les 4534 critères doivent rester verts — à la réserve près d'`etape6_local`,
 qui réclame `llama-cpp-python` et ne s'éprouve que sur un poste qui le porte.
 **Un rouge sans cause use le garde-fou plus sûrement qu'une absence de banc :**
 si un critère rougit pour un chemin déplacé, un retour à la ligne ou le réglage

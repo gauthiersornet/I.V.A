@@ -52,7 +52,10 @@ import threading
 import time
 from typing import Callable, Optional
 
+from dataclasses import dataclass
+
 from core import contrats as ct
+from core import journal_session as js
 from core import sas as sas_mod
 from core.config import CUMUL, DEMANDER_RAMASSAGE, DERNIER, JAMAIS
 
@@ -64,6 +67,64 @@ PERIODE_S = 0.4
 
 CF_UNICODETEXT, CF_DIB, CF_HDROP = 13, 8, 15
 ESSAIS, PAUSE_S = 6, 0.05
+
+# ============================================================================
+# LA MESURE DES DOUBLES — § 1 de `docs/briefing_notifications_et_embarquement.md`
+# ============================================================================
+# **UNE HYPOTHÈSE, PAS UN DÉFAUT.** Certaines applications — Office,
+# l'historique du presse-papier — feraient avancer le numéro de séquence
+# PLUSIEURS FOIS pour une seule copie. Deux séquences, un même contenu, deux
+# questions. On l'a entendu dire ; on ne l'a jamais mesuré. Corriger sans
+# mesurer, ici, reviendrait à poser un dédoublonnage par contenu — donc à LIRE
+# le presse-papier pour savoir s'il faut le lire, ce qui ruinerait la seule
+# promesse forte du mode `dernier`.
+#
+# On pose donc l'instrument avant le remède : à chaque battement qui voit une
+# séquence NEUVE, une ligne — la séquence, le genre, l'empreinte. Deux lignes
+# de même empreinte à moins d'une seconde confirment l'hypothèse.
+#
+# **JAMAIS LE CONTENU, ET C'EST LA RAISON D'ÊTRE DE L'EMPREINTE.** Une mesure
+# posée pour épargner des questions de confidentialité, et qui journaliserait
+# ce qu'elle mesure, serait la pire des deux : la fuite, plus la bonne
+# conscience. L'empreinte dit « c'est le même » sans dire quoi.
+
+# Ce qu'un battement a fait de ce qu'il a vu. Un rejet compte autant qu'un
+# dépôt : chercher les doubles sur les seules pièces passées en perdrait la
+# moitié — et c'est précisément dans les refus qu'on soupçonne le double.
+VU_SCELLE = "scellé"
+VU_SANS_GENRE = "aucun format lisible"
+VU_JAMAIS = "ce type ne se lit pas"
+VU_ILLISIBLE = "illisible"
+VU_DEJA = "déjà tranché au battement"
+VU_REFUSE = "non embarqué"
+VU_DEPOSE = "déposé"
+
+# Combien de battements on garde. Une séance de huit heures ne doit pas garder
+# tout ce qu'elle a vu passer : on cherche un double, et un double se lit
+# MAINTENANT. Deux cents, c'est-à-dire bien plus que ce qu'un œil relirait.
+MEMOIRE_BATTEMENTS = 200
+
+# « À moins d'une seconde », mot pour mot du § 1. En dessous, deux lignes de
+# même empreinte sont une copie vue deux fois ; au-dessus, c'est quelqu'un qui
+# recopie — et le signaler ferait corriger ce qui marche.
+FENETRE_DOUBLE_S = 1.0
+
+
+@dataclass
+class Battement:
+    """Un changement du presse-papier, vu de la mesure. **Sans le contenu.**
+
+    `sequence` est le numéro de Windows, celui qu'on soupçonne de doubler.
+    `empreinte` remplace le contenu pour ce qui compte : dire que c'est le
+    même, sans dire quoi. Elle est vide tant qu'on n'a pas lu — et sous
+    `jamais`, on ne lit pas.
+    """
+    sequence: int
+    t: float
+    genre: str = ""
+    ramassage: str = ""
+    empreinte: str = ""
+    issue: str = ""
 
 
 class Presse:
@@ -374,13 +435,24 @@ class Veilleur:
     def __init__(self, cfg, sas, deposer: Callable[[ct.Piece], object], *,
                  presse: Optional[Presse] = None,
                  periode_s: float = PERIODE_S,
+                 # L'HORLOGE S'INJECTE POUR LA MESURE, et pour elle seule. Un
+                 # double se définit par un DÉLAI — « moins d'une seconde » —
+                 # et un banc qui l'éprouverait sur l'horloge du poste
+                 # mesurerait la charge de la machine plutôt que le défaut.
+                 horloge: Callable[[], float] = time.monotonic,
                  journal: Optional[logging.Logger] = None):
         self.cfg = cfg
         self.sas = sas
         self._deposer = deposer
         self.presse = presse or Presse()
         self.periode_s = float(periode_s)
+        self._horloge = horloge
         self.journal = journal or logger
+        # LE RELEVÉ DES BATTEMENTS — § 1, la mesure des doubles. Borné, et sous
+        # verrou : il s'écrit depuis le fil du veilleur et se relit depuis le
+        # fil d'interface.
+        self._battements: list[Battement] = []
+        self._verrou_mesure = threading.Lock()
         # DEUX marques, et les confondre casse le mode `dernier`.
         #
         #   `_vu`      jusqu'où l'on a TRANCHÉ — ramassé, écarté, ou écrit
@@ -438,6 +510,86 @@ class Veilleur:
         return brut if brut in (JAMAIS, DERNIER, DEMANDER_RAMASSAGE, CUMUL) \
             else JAMAIS
 
+    # -- la mesure des doubles ----------------------------------------------
+    def _ouvrir_releve(self, sequence: int) -> Battement:
+        """La ligne de CE battement-ci. Elle se remplit en chemin."""
+        return Battement(sequence=int(sequence), t=float(self._horloge()))
+
+    def _classer(self, releve: Battement) -> None:
+        """La ligne part au journal et au relevé. **Ne lève jamais.**
+
+        Appelée depuis un `finally` : un battement qui tombe en panne laisse
+        quand même sa trace. C'est même là qu'elle sert le plus — une mesure
+        qui ne garde que les battements réussis ne dit rien des autres.
+        """
+        try:
+            with self._verrou_mesure:
+                avant = self._battements[-1] if self._battements else None
+                self._battements.append(releve)
+                if len(self._battements) > MEMOIRE_BATTEMENTS:
+                    del self._battements[:-MEMOIRE_BATTEMENTS]
+            # LA LIGNE, ET RIEN QUE LA LIGNE : séquence, genre, empreinte,
+            # issue. Pas d'aperçu, pas de nom, pas de taille — une taille
+            # distingue déjà deux documents.
+            self.journal.info(
+                "📋 battement — séquence %s, %s%s, %s%s", releve.sequence,
+                releve.genre or "aucun format",
+                f" ({releve.ramassage})" if releve.ramassage else "",
+                releve.issue or "?",
+                f", empreinte {releve.empreinte}" if releve.empreinte else "")
+            # LA CONFIRMATION SE DIT ICI, UNE FOIS — au moment où le double se
+            # FORME, pas à chaque fois qu'on relit le relevé. `doubles()` est
+            # consulté depuis l'interface, autant de fois qu'elle se repeint :
+            # y écrire une ligne ferait raconter cent fois un défaut qui n'a eu
+            # lieu qu'une.
+            if self._double(avant, releve, FENETRE_DOUBLE_S):
+                self.journal.info(
+                    "📋 DOUBLE confirmé — séquences %s et %s, même empreinte "
+                    "%s, %.0f ms d'écart : une seule copie, deux changements",
+                    avant.sequence, releve.sequence, releve.empreinte,
+                    (releve.t - avant.t) * 1000.0)
+        except Exception as e:                                # noqa: BLE001
+            self.journal.debug("📋 relevé du battement : %s", e)
+
+    @staticmethod
+    def _double(avant: Optional[Battement], apres: Optional[Battement],
+                fenetre_s: float) -> bool:
+        """Ces deux battements-là sont-ils UNE copie vue deux fois ?
+
+        Même empreinte, séquences différentes, moins de `fenetre_s` d'écart.
+        Sans empreinte on ne sait pas — et ne pas savoir ne se compte pas.
+        """
+        if avant is None or apres is None:
+            return False
+        if not avant.empreinte or avant.empreinte != apres.empreinte:
+            return False
+        if avant.sequence == apres.sequence:
+            return False
+        return (apres.t - avant.t) < float(fenetre_s)
+
+    def battements(self) -> list:
+        """Une COPIE du relevé. L'interface ne modifie pas ce qu'un autre fil
+        écrit — et surtout, relire NE LIT PAS le presse-papier."""
+        with self._verrou_mesure:
+            return list(self._battements)
+
+    def doubles(self, fenetre_s: float = FENETRE_DOUBLE_S) -> list:
+        """Les doubles CONFIRMÉS : deux battements voisins, même empreinte,
+        séquences différentes, à moins de `fenetre_s`. § 1.
+
+        On ne compare que des VOISINS. Deux copies identiques séparées par une
+        troisième ne sont pas un double de séquence : c'est quelqu'un qui a
+        recopié. Chercher sur toute la mémoire ferait du bruit, et le bruit
+        d'une mesure se prend pour son résultat.
+
+        **N'ÉCRIT RIEN.** L'interface la consulte à chaque repeinte ; la
+        confirmation se dit au journal UNE fois, là où le double se forme —
+        voir `_classer`.
+        """
+        releves = self.battements()
+        return [(a, b) for a, b in zip(releves, releves[1:])
+                if self._double(a, b, fenetre_s)]
+
     # -- le battement --------------------------------------------------------
     def battre(self) -> Optional[ct.Piece]:
         """Un tour de veille. Rend la pièce déposée, ou `None`."""
@@ -445,7 +597,16 @@ class Veilleur:
         if not courant or courant in (self._vu, self._examine):
             return None
         self._examine = courant
+        releve = self._ouvrir_releve(courant)
+        try:
+            return self._battre_vu(courant, releve)
+        finally:
+            self._classer(releve)
 
+    def _battre_vu(self, courant: int,
+                   releve: Battement) -> Optional[ct.Piece]:
+        """Le battement proprement dit. `releve` se remplit en chemin —
+        AUCUNE décision ne dépend de lui : il observe, il n'arbitre pas."""
         # SOUS SCELLÉ, ON TRANCHE : « vu, et jamais ramassé ».
         #
         # Se contenter de passer son tour laisserait `_vu` en arrière, et le
@@ -459,18 +620,23 @@ class Veilleur:
         scelle = self.presse.scelle()
         if scelle:
             self._vu = courant
+            releve.issue = VU_SCELLE
             self.journal.info("🔐 changement du presse-papier NON ramassé : %s",
                               scelle)
             return None
 
         genre = self.presse.genre_disponible()
+        releve.genre = genre
         if not genre:
+            releve.issue = VU_SANS_GENRE
             return None
         politique = self.ramassage(genre)
+        releve.ramassage = politique
         if politique == JAMAIS:
             # Tranché : ce type ne se lit pas. On l'inscrit comme vu, sinon on
             # reconsulterait les formats à chaque battement pour rien.
             self._vu = courant
+            releve.issue = VU_JAMAIS
             return None
         # ---- LA QUESTION SE POSE À LA PRISE EN COMPTE, JAMAIS À L'ENVOI ----
         #
@@ -491,7 +657,7 @@ class Veilleur:
         # suivante périme la précédente dans la file (`Piece.remplace`) — là où
         # `cumul` les empile. Copier trois choses puis parler envoie donc
         # toujours la dernière sous `dernier`, et les trois sous `cumul`.
-        return self._ramasser(genre, politique, courant)
+        return self._ramasser(genre, politique, courant, releve)
 
     def en_attente(self) -> bool:
         """Y a-t-il quelque chose que la parole ferait partir ? **SANS LIRE.**
@@ -524,30 +690,62 @@ class Veilleur:
         courant = self.presse.sequence()
         if not courant or courant == self._vu:
             return None
+        releve = self._ouvrir_releve(courant)
+        try:
+            return self._au_moment_de_parler_vu(courant, releve)
+        finally:
+            self._classer(releve)
+
+    def _au_moment_de_parler_vu(self, courant: int,
+                                releve: Battement) -> Optional[ct.Piece]:
+        """CE CHEMIN-LÀ COMPTE AUSSI DANS LA MESURE. Il ne sert qu'au cas où la
+        politique a changé en séance entre le battement et la parole — mais
+        c'est justement un cas où l'on soupçonne de perdre une copie, et une
+        mesure aveugle à un chemin ne dit rien de ce chemin."""
         # SOUS SCELLÉ, ON TRANCHE — même raison qu'au battement : passer son
         # tour ferait partir le secret au tour d'après.
         scelle = self.presse.scelle()
         if scelle:
             self._vu = courant
+            releve.issue = VU_SCELLE
             self.journal.info("🔐 presse-papier NON embarqué : %s", scelle)
             return None
         genre = self.presse.genre_disponible()
+        releve.genre = genre
         if not genre or self.ramassage(genre) != DERNIER:
             # Les autres politiques ont déjà tranché au battement ; relire ici
             # doublerait la pièce. On inscrit quand même, pour le cas où la
             # politique a changé en séance entre les deux.
             self._vu = courant
+            releve.ramassage = self.ramassage(genre) if genre else ""
+            # PAS « ce type ne se lit pas » : ici, le battement a déjà tranché.
+            # Deux issues qui se ressemblent mais ne disent pas la même chose
+            # feraient lire un refus là où il n'y a qu'un doublon de chemin.
+            releve.issue = VU_SANS_GENRE if not genre else VU_DEJA
             return None
-        return self._ramasser(genre, DERNIER, courant)
+        releve.ramassage = DERNIER
+        return self._ramasser(genre, DERNIER, courant, releve)
 
-    def _ramasser(self, genre: str, politique: str,
-                  sequence: int) -> Optional[ct.Piece]:
+    def _ramasser(self, genre: str, politique: str, sequence: int,
+                  releve: Optional[Battement] = None) -> Optional[ct.Piece]:
         # Tranché AVANT de lire : si la lecture échoue ou si le sas rejette, on
         # ne veut pas reproposer le même contenu au battement suivant.
         self._vu = sequence
         piece = self.presse.lire(genre)
         if piece is None:
+            if releve is not None:
+                releve.issue = VU_ILLISIBLE
             return None
+        # L'EMPREINTE SE PREND ICI, SUR CE QU'ON VIENT DE LIRE — pas une
+        # lecture de plus. Mesurer les doubles ne doit rien coûter à la
+        # promesse de `dernier` : si l'instrument ajoutait une lecture, il
+        # détruirait précisément ce qu'il est venu épargner.
+        if releve is not None:
+            try:
+                releve.empreinte = js.empreinte(
+                    piece.octets if piece.octets is not None else piece.texte)
+            except Exception as e:                            # noqa: BLE001
+                self.journal.debug("📋 empreinte du battement : %s", e)
         if politique == DERNIER:
             # L'INSTANTANÉ, POSÉ PAR LE PRODUCTEUR. C'est lui seul qui sait ce
             # qui, chez lui, se remplace — et sous `dernier`, une copie périme
@@ -561,9 +759,13 @@ class Veilleur:
                              remplace=f"presse:{genre}")
         verdict = self.sas.traverser(piece, ramassage=politique)
         if not verdict.retenue:
+            if releve is not None:
+                releve.issue = VU_REFUSE
             self.journal.info("📋 %s non embarqué — %s", genre, verdict.motif)
             return None
         self._deposer(verdict.piece)
+        if releve is not None:
+            releve.issue = VU_DEPOSE
         return verdict.piece
 
     # -- le fil --------------------------------------------------------------
@@ -591,4 +793,5 @@ class Veilleur:
                 self.journal.warning("📋 battement du veilleur : %s", e)
 
 
-__all__ = ["Presse", "Veilleur", "PERIODE_S"]
+__all__ = ["Presse", "Veilleur", "Battement", "PERIODE_S",
+           "MEMOIRE_BATTEMENTS", "FENETRE_DOUBLE_S"]
