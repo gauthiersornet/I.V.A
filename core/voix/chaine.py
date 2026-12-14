@@ -447,6 +447,11 @@ class Chaine:
         # Le pipeline EN COURS, le temps d'une phrase. C'est par lui que la
         # phrase se rejoue apres une fausse alerte.
         self._pipeline = None
+        # CE QU'ON A FINI DE DIRE, UNE FOIS LE PIPELINE PARTI. Sans ce relevé,
+        # `etat_de_lecture()` répondrait « rien n'a été entendu » à l'instant
+        # précis où tout vient de l'être — et le § 3.3 écrirait au modèle que sa
+        # réponse n'a pas été entendue alors qu'elle vient d'être lue en entier.
+        self._lues_apres_coup: list = []
         self._dernier_assistant = ""
         # LE VERROU DE ⏭. Vrai : TOUTE synthèse à venir est passée — rien n'est
         # synthétisé, rien n'est lu, le texte s'écrit quand même au fil —
@@ -2526,6 +2531,28 @@ class Chaine:
         with self._verrou_parole:
             return self._dire_seul(synthese, phrases)
 
+    def etat_de_lecture(self) -> tuple[list, str, list]:
+        """`(lues, en_cours, restantes)` — § 3.2 du tour découplé.
+
+        **Répond toujours, et sans faire attendre.** L'appelant vit sur le fil
+        de Tk : il compose l'enveloppe du § 3.3 au moment de poser une phrase
+        qui a attendu, et il ne peut pas se permettre de bloquer derrière la
+        phrase en cours de lecture.
+
+        Hors lecture, le relevé n'est pas vide pour autant : ce qui a été dit au
+        dernier passage reste « lu ». « Je n'ai rien entendu » et « j'ai tout
+        entendu » sont deux réponses opposées, et les confondre ferait dire au
+        modèle « comme je le disais » sur une réponse que personne n'a reçue —
+        ou l'inverse.
+        """
+        p = self._pipeline
+        if p is not None:
+            try:
+                return p.etat_de_lecture()
+            except Exception as e:                            # noqa: BLE001
+                self.journal.debug("🔊 état de lecture : %s", e)
+        return list(self._lues_apres_coup), "", []
+
     def _retenir_ce_qu_on_dit(self, morceaux):
         """Tient `_dernier_assistant` À JOUR PENDANT qu'on parle.
 
@@ -2641,6 +2668,14 @@ class Chaine:
         try:
             motif = pipeline.dire(textes)
         finally:
+            # ON RELÈVE AVANT DE LÂCHER LE PIPELINE. Dans l'autre ordre il y a
+            # un instant — court, mais exactement celui où la fenêtre interroge,
+            # puisqu'elle le fait à la fin d'un tour — où plus personne ne sait
+            # ce qui vient d'être prononcé.
+            try:
+                self._lues_apres_coup = pipeline.etat_de_lecture()[0]
+            except Exception:                                 # noqa: BLE001
+                pass
             self._pipeline = None
             if retirer is not None:
                 retirer()

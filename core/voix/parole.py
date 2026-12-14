@@ -159,8 +159,61 @@ class Pipeline:
         # ne faisait que sauter une phrase.
         self._suspendu = threading.Event()
         self._verrou = threading.Lock()
+        # CE QUI A ÉTÉ PRONONCÉ, ET CE QUI ATTEND ENCORE — § 3.2 du briefing du
+        # tour découplé. Trois états par phrase VERSÉE : elle attend (l'atelier
+        # l'a synthétisée, la lecture n'y est pas), elle se lit (`_courant`), ou
+        # elle est lue. La vérité est ici et non dans `Bouche._dit`, qui retient
+        # ce qui est parti à la synthèse — c'est-à-dire, sur une longue réponse,
+        # plusieurs phrases d'avance sur ce que l'oreille a reçu.
+        self._lues: list[str] = []
+        self._attente: list[str] = []
+        # LE VERROU DE COUPURE, LOCAL À UNE LECTURE. Voir `_arret_leve` : il
+        # n'existe que parce que le tour peut désormais finir avant la voix.
+        self._coupe = ""
 
     # ------------------------------------------------------------------
+    def _arret_leve(self) -> str:
+        """Le motif d'arrêt de CETTE lecture-ci. **Une fois coupée, coupée.**
+
+        `Interruption.leve()` dit ce qu'il en est de la SESSION, et son drapeau
+        de tour se baisse à l'ouverture du tour suivant — c'est sa seule façon
+        de se baisser, et c'était jusqu'ici sans conséquence : tant que `tour()`
+        attendait la voix, aucun tour ne pouvait s'ouvrir pendant une lecture.
+
+        Le tour découplé rend cela possible. Un ⏹ coupe la lecture du tour 1 ;
+        la phrase suivante part ; `ouvrir_tour()` baisse le drapeau ; et la
+        boucle de lecture du tour 1, qui scrute toutes les cinquante
+        millisecondes, repartirait là où on venait de l'arrêter. On retient
+        donc le motif ICI, pour la durée de cette lecture — troisième invariant
+        du § 3.1.
+
+        Le verrou meurt avec la lecture : `dire()` le remet à zéro à l'entrée.
+        Un verrou qui survivrait à son tour rendrait l'assistant définitivement
+        muet après le premier ⏹.
+        """
+        if self._coupe:
+            return self._coupe
+        motif = self.interruption.leve()
+        if motif:
+            self._coupe = motif
+        return motif
+
+    def etat_de_lecture(self) -> tuple[list[str], str, list[str]]:
+        """`(lues, en_cours, restantes)` — § 3.2. **Ne tient pas le verrou.**
+
+        Trois listes disjointes, et c'est ce qui permet de dire « entendue
+        jusqu'à … ; il reste N phrase(s) » sans compter deux fois.
+
+        Une phrase coupée en plein milieu compte comme LUE : l'utilisateur l'a
+        entendue, au moins en partie, et c'est bien jusque-là qu'il a suivi. La
+        dire « en attente » ferait croire qu'il ne l'a pas reçue du tout.
+        """
+        with self._verrou:
+            courant = self._courant
+            return (list(self._lues),
+                    getattr(courant, "texte", "") if courant else "",
+                    list(self._attente))
+
     def dire(self, phrases: Iterable[str]) -> str:
         """Prononce une suite de phrases. Rend le motif d'arrêt, ou "".
 
@@ -168,7 +221,13 @@ class Pipeline:
         La lecture s'arrête entre deux phrases dès que le drapeau est levé — et
         aussi *pendant* une phrase si le lecteur injecté le sait faire.
         """
-        motif = self.interruption.leve()
+        # UNE LECTURE NEUVE PART D'UN VERROU NEUF — voir `_arret_leve`. Et d'un
+        # relevé neuf : les phrases de la lecture précédente ne sont pas celles
+        # qu'on s'apprête à dire.
+        with self._verrou:
+            self._coupe = ""
+            self._lues, self._attente = [], []
+        motif = self._arret_leve()
         if motif:
             return motif
 
@@ -181,7 +240,7 @@ class Pipeline:
             rang = 0
             try:
                 for texte in phrases:
-                    if self.interruption.leve():
+                    if self._arret_leve():
                         break
                     if not str(texte).strip():
                         continue
@@ -193,7 +252,7 @@ class Pipeline:
                     # borne agit. Sans elle, tout serait synthétisé d'avance et
                     # un ⏹ ne couperait plus rien de ce qui reste à dire.
                     while True:
-                        if self.interruption.leve():
+                        if self._arret_leve():
                             return
                         try:
                             fait.put(Morceau(texte, audio, True, rang),
@@ -201,6 +260,12 @@ class Pipeline:
                             break
                         except queue.Full:
                             continue
+                    # ELLE ATTEND SON TOUR — et elle l'annonce APRÈS le `put`,
+                    # pas avant : annoncée d'abord, une phrase qu'un ⏹ empêche
+                    # d'entrer dans la file resterait inscrite comme « à dire »
+                    # et le relevé promettrait une voix qui ne viendra pas.
+                    with self._verrou:
+                        self._attente.append(texte)
             except BaseException as e:                        # noqa: BLE001
                 panne["e"] = e
             finally:
@@ -214,7 +279,7 @@ class Pipeline:
         self._micro(True)
         try:
             while True:
-                motif = self.interruption.leve()
+                motif = self._arret_leve()
                 if motif:
                     return motif
                 try:
@@ -235,6 +300,11 @@ class Pipeline:
                 with self._verrou:
                     self._courant = m
                     self._reprise = False
+                    # ELLE QUITTE L'ATTENTE AU MOMENT OÙ ELLE SE LIT, et pas
+                    # avant : les deux gestes sont dans le même verrou pour
+                    # qu'aucun relevé ne la voie nulle part, ni dans les deux.
+                    if m.texte in self._attente:
+                        self._attente.remove(m.texte)
                 self._jouer(m)
                 # LA REPRISE SE FAIT ICI, SUR CE FIL, et nulle part ailleurs :
                 # c'est ce qui rend deux lectures simultanées impossibles. Voir
@@ -246,12 +316,24 @@ class Pipeline:
                         return motif
                     with self._verrou:
                         encore, self._reprise = self._reprise, False
-                    if not encore or self.interruption.leve():
+                    if not encore or self._arret_leve():
                         break
                     self._jouer(m)
+                # DITE. Une seule fois, après la boucle de reprise : une phrase
+                # rejouée n'a pas été entendue deux fois, elle a été entendue
+                # une fois — correctement.
+                with self._verrou:
+                    self._lues.append(m.texte)
+                    self._courant = None
         finally:
             self._micro(False)
             with self._verrou:
+                # COUPÉE EN PLEIN MILIEU, ELLE RESTE ENTENDUE. C'est jusque-là
+                # que l'utilisateur a suivi ; la reverser à l'attente ferait
+                # croire qu'il ne l'a pas reçue du tout, et le § 3.3 lui dirait
+                # « tu n'as pas encore entendu » une phrase qu'il a entendue.
+                if self._courant is not None:
+                    self._lues.append(self._courant.texte)
                 self._courant = None
             # On draine, sinon l'atelier reste bloqué sur un `put` plein et le
             # fil ne meurt jamais.
@@ -264,7 +346,7 @@ class Pipeline:
 
         if "e" in panne:
             self.journal.warning("🔊 la synthèse a échoué : %s", panne["e"])
-        return self.interruption.leve()
+        return self._arret_leve()
 
     def suspendre(self) -> None:
         """LA PAUSE RÉFLEXE — la vraie. La lecture s'arrête et ATTEND.
@@ -322,7 +404,7 @@ class Pipeline:
         """
         debut = time.monotonic()
         while self._suspendu.is_set():
-            motif = self.interruption.leve()
+            motif = self._arret_leve()
             if motif:
                 return motif
             if time.monotonic() - debut >= self.pause_max_s:
