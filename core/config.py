@@ -298,6 +298,26 @@ SCHEMA_CORPS: list[dict] = [
             "trop bas renvoie au décodage habituel. À éprouver sur ta voix "
             "avant de le garder."),
 
+    # LE TOUR FINIT QUAND LE MODÈLE A FINI, PAS QUAND LA VOIX A FINI —
+    # `docs/briefing_tour_decouple.md` § 3.1. Aujourd'hui une phrase dite
+    # pendant qu'un tour vole attend la fin de la LECTURE de la réponse
+    # précédente : sur une réponse d'une minute, c'est une minute de silence
+    # après qu'on a parlé.
+    #
+    # DÉCOCHÉE, ET CE N'EST PAS DE LA PRUDENCE DE PRINCIPE. Découpler change
+    # l'ordre des choses pour tout le reste : une bouche survit à son tour, deux
+    # lectures peuvent se suivre, et le ⏹ coupe quelque chose qui n'appartient
+    # plus à aucun tour. Cela se mesure en séance avant de se livrer coché.
+    _c("tour_decouple", "booleen",
+       "Rendre la main dès que le modèle a fini, sans attendre la voix", False,
+       VIF, onglet=PERIPHERIQUES, groupe="Synthèse de la parole", avance=True,
+       aide="Décoché, une phrase dite pendant que l'assistant répond attend "
+            "que TOUTE la réponse ait été lue avant de partir — sur une longue "
+            "réponse, cela fait un long silence. Coché, elle part dès que le "
+            "modèle a fini d'écrire, pendant que la voix lit encore : la "
+            "lecture va jusqu'au bout, elle ne retient plus personne. ⏹ coupe "
+            "toujours tout. Pris en compte au tour suivant."),
+
     _c("tts_engine", "choix", "Synthèse", "kokoro", REDEMARRAGE,
        onglet=PERIPHERIQUES, groupe="Synthèse de la parole",
        options=["kokoro", "piper", "xtts"]),

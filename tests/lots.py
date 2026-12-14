@@ -11,7 +11,7 @@
 # ============================================================================
 """LES LOTS — ne relancer que ce qu'on est susceptible d'avoir cassé.
 
-Vingt-six bancs, plusieurs minutes pour le tour complet : à ce prix-là on ne
+Quarante-cinq bancs, plusieurs minutes pour le tour complet : à ce prix-là on ne
 les relance pas à chaque retouche, et l'on finit par ne plus les relancer du
 tout. Les lots servent à ça — un domaine, les bancs qui le couvrent, et rien
 d'autre.
@@ -59,6 +59,10 @@ LOTS: dict[str, tuple[str, tuple[str, ...]]] = {
          # leur seul critère qui compte est « la capture se comporte à
          # l'identique ». Il doit donc partir avec ce qu'il surveille.
          "etape32_mesures_reactivite",
+         # LE ⏹ DOIT COUPER UNE LECTURE QUI A SURVÉCU À SON TOUR. C'est le cas
+         # que le tour découplé CRÉE, et il se joue exactement là où le
+         # barge-in se joue : sur le drapeau d'interruption.
+         "etape33_tour_decouple",
          # FRONTIÈRES. La fenêtre ouvre et ferme la chaîne, l'orchestrateur
          # décide de ce qui remonte au modèle : casser l'un s'entend dans
          # l'autre.
@@ -70,6 +74,9 @@ LOTS: dict[str, tuple[str, tuple[str, ...]]] = {
          # LE PREMIER SON SE DATE AU LECTEUR : la mesure vit des deux côtés de
          # la frontière, elle part donc avec les deux lots.
          "etape32_mesures_reactivite",
+         # LES TROIS ÉTATS D'UNE PHRASE VERSÉE viennent du pipeline de lecture :
+         # qui touche au pipeline touche à ce banc-là.
+         "etape33_tour_decouple",
          # FRONTIÈRES. `filtre_parole` décide de ce qui se prononce et où l'on
          # coupe ; la `Bouche` et l'affichage au fil vivent chez les deux
          # autres.

@@ -98,6 +98,13 @@ class Bouche:
         self.journal = journal or logger
         self._file: queue.Queue = queue.Queue()
         self._fil: Optional[threading.Thread] = None
+        # CE QU'ON FAIT QUAND LA LECTURE S'ACHÈVE, et de quoi le faire UNE SEULE
+        # FOIS. Le tour découplé pose ce rappel APRÈS avoir clos la bouche : la
+        # lecture peut très bien s'être terminée entre les deux, et un rappel
+        # posé trop tard ne partirait jamais. Voir `sur_fin_de_lecture`.
+        self._verrou_fin = threading.Lock()
+        self._apres: Optional[Callable[[], None]] = None
+        self._lecture_terminee = False
         # CE QUI EST DÉJÀ PARTI À LA SYNTHÈSE. Le tour se poursuit après un
         # appel d'outil et le modèle reprend souvent son fil : sans cette
         # mémoire, la même phrase repartirait à chaque relance.
@@ -207,6 +214,78 @@ class Bouche:
                 "termine sans elle", self.PATIENCE_S)
         self._fil = None
 
+    # ------------------------------------------------------------------
+    # LE TOUR DÉCOUPLÉ — § 3.1 du briefing du tour découplé
+    # ------------------------------------------------------------------
+    # `fermer()` JOINT, `clore()` NON, et c'est toute la différence entre les
+    # deux modes. Tant que la fin du tour était la fin de la voix, joindre
+    # était le geste juste : l'appelant ne devait pas rouvrir le micro sur une
+    # phrase en cours. Découplé, le tour finit avec le MODÈLE — la lecture lui
+    # survit — et joindre reviendrait à ne rien découpler du tout.
+    #
+    # On ne remplace donc pas l'un par l'autre : les deux coexistent, parce que
+    # la case peut être décochée, et décochée le comportement doit être
+    # STRICTEMENT celui d'aujourd'hui.
+    @property
+    def en_lecture(self) -> bool:
+        """La voix est-elle encore en train de lire ce qui a été versé ?"""
+        fil = self._fil
+        return fil is not None and fil.is_alive()
+
+    def clore(self) -> bool:
+        """Plus rien n'y entre, et l'on rend la main TOUT DE SUITE.
+
+        Rend `True` si une lecture continue derrière — il y a donc quelqu'un à
+        attendre, ou à couper — et `False` s'il n'y avait rien à lire.
+
+        **Le `False` compte autant que le `True`.** Un tour qui n'a rien
+        prononcé doit quand même voir sa fin de lecture signalée : sans cela,
+        le chronomètre attendrait une fin qui n'arrivera jamais et la ligne de
+        mesure du tour ne s'écrirait pas du tout.
+        """
+        self._fermee = True
+        if self._fil is None:
+            self._fin_de_lecture()
+            return False
+        self._file.put(None)
+        return True
+
+    def sur_fin_de_lecture(self, rappel: Callable[[], None]) -> None:
+        """Ce qu'on fera quand la lecture s'achèvera — ou TOUT DE SUITE si elle
+        est déjà finie.
+
+        LE RAPPEL SE POSE APRÈS LA CLÔTURE, et c'est pour cela que ce
+        « tout de suite » existe. Entre `clore()` et cette pose, il y a
+        quelques instructions — assez pour qu'une lecture courte se termine
+        entre les deux. Un rappel posé trop tard ne partirait jamais, et l'on
+        chercherait la mesure manquante du côté du chronomètre.
+        """
+        partir = False
+        with self._verrou_fin:
+            if self._lecture_terminee:
+                partir = True
+            else:
+                self._apres = rappel
+        if partir:
+            self._sonner(rappel)
+
+    def _fin_de_lecture(self) -> None:
+        """La lecture est finie. Appelé par le fil de lecture, ou par
+        `clore()` quand il n'y en avait pas."""
+        with self._verrou_fin:
+            self._lecture_terminee = True
+            rappel, self._apres = self._apres, None
+        if rappel is not None:
+            self._sonner(rappel)
+
+    def _sonner(self, rappel: Callable[[], None]) -> None:
+        """Ne lève JAMAIS : ce rappel part depuis le fil de lecture, où une
+        exception non retenue emporterait la fin de la lecture avec elle."""
+        try:
+            rappel()
+        except Exception as e:                                # noqa: BLE001
+            self.journal.debug("🔊 fin de lecture : %s", e)
+
     # -- l'intérieur --------------------------------------------------------
     def _parler(self) -> None:
         try:
@@ -216,6 +295,11 @@ class Bouche:
             # est déjà dans le résumé, et le fil l'affichera.
             self.journal.warning("🔊 la réponse n'a pas pu être prononcée : %s",
                                  e)
+        finally:
+            # QUOI QU'IL ARRIVE — fin normale, panne de la synthèse, lecture
+            # coupée. Qui attend la fin de la lecture attend une fin, pas une
+            # réussite.
+            self._fin_de_lecture()
 
     def _couler(self) -> Iterator[str]:
         relache = False
@@ -411,6 +495,13 @@ class Orchestrateur:
                  # exception chez lui n'arrête pas le tour : un afficheur qui
                  # casse ne doit pas coûter une conversation.
                  sur_etape: Optional[Callable[[Etape], None]] = None,
+                 # LA CASE `tour_decouple` — § 3.1 du briefing du tour
+                 # découplé. UN APPELABLE, pas un booléen : la case se lit au
+                 # MOMENT où le tour se termine, et non à la construction de
+                 # l'orchestrateur — c'est-à-dire au démarrage de la session.
+                 # Figée là, elle ne prendrait effet qu'au prochain lancement.
+                 # Le défaut est NON : sans la case, rien ne change.
+                 decouple: Optional[Callable[[], bool]] = None,
                  # LE JOURNAL DE SESSION — `None` = aucune trace, et c'est
                  # une réponse, pas une panne. Le corps journalise CE QU'IL
                  # ENVOIE ; ce que le connecteur ajoute par-dessus lui
@@ -429,6 +520,7 @@ class Orchestrateur:
         self.consigne_systeme = consigne_systeme
         self._entete = entete
         self._sur_etape = sur_etape
+        self._decouple = decouple
         self.trace = trace
         self.tours_max = max(1, int(tours_max))
         self.pietinement = max(1, int(pietinement))
@@ -436,6 +528,11 @@ class Orchestrateur:
         self.canal_ouvert = False
         # La bouche du tour EN COURS, `None` entre deux tours — voir `tour()`.
         self.bouche: Optional[Bouche] = None
+        # ET LA BOUCHE QUI LIT ENCORE ALORS QUE SON TOUR EST FINI — invariant 2
+        # du § 3.1. Découplé, la lecture survit au tour : si plus personne ne
+        # la désigne, le ⏹ ne sait plus quoi couper et l'écran ne sait plus
+        # qu'une voix parle. `None` dès que la lecture s'achève.
+        self.lecture_en_cours: Optional[Bouche] = None
 
     # ------------------------------------------------------------------
     # § 7.3 — le verrou de la session sans trace
@@ -555,6 +652,37 @@ class Orchestrateur:
             # qu'on met dans sa bouche.
             self.journal.debug("🕰 en-tête d'envoi : %s", ligne)
         return ent.coller(texte, ligne)
+
+    # ------------------------------------------------------------------
+    # § 3.1 — deux fins distinctes
+    # ------------------------------------------------------------------
+    def _decouple_ici(self) -> bool:
+        """La case est-elle cochée ? Ne lève jamais : une configuration
+        illisible rend le comportement d'aujourd'hui, pas une panne de tour."""
+        if self._decouple is None:
+            return False
+        try:
+            return bool(self._decouple())
+        except Exception as e:                                # noqa: BLE001
+            self.journal.debug("🔊 case du tour découplé illisible : %s", e)
+            return False
+
+    def _lecture_achevee(self, bouche: "Bouche", mien) -> None:
+        """LA SECONDE FIN : la voix a fini de lire. Elle ne retient plus
+        personne — le tour, lui, est rendu depuis longtemps.
+
+        Appelé DEPUIS LE FIL DE LECTURE. Rien de bloquant, rien d'exclusif :
+        on repose un drapeau et l'on écrit une ligne de mesure.
+        """
+        if self.lecture_en_cours is bouche:
+            self.lecture_en_cours = None
+        # LA LIGNE DE MESURE S'ÉCRIT ICI, et pas à la fin du tour. Le premier
+        # son se date au LECTEUR, derrière la synthèse : découplé, le tour peut
+        # très bien finir avant lui, et clore la ligne là-bas écrirait
+        # `t_premier_son: null` sur un tour qui a parlé. `fini_de` vérifie
+        # l'identité du tour — le tour suivant a pu s'ouvrir entre-temps, et sa
+        # ligne à lui ne doit pas se refermer sur la fin de la lecture d'avant.
+        rea.chrono().fini_de(mien)
 
     def tour(self, texte: str, pieces: Sequence[ct.Piece] = ()) -> Resume:
         """Un tour complet, relances comprises. Ne lève jamais.
@@ -717,11 +845,36 @@ class Orchestrateur:
             self.journal.warning("🔧 %s", r.motif_arret)
             return r
         finally:
-            # ON NE REND PAS LA MAIN AVANT D'AVOIR FINI DE PARLER, quel que
-            # soit le chemin de sortie — réponse, arrêt, panne du connecteur.
-            # Le tour n'est pas terminé tant qu'il se dit encore, et l'appelant
-            # rouvrirait le micro sur une phrase en cours.
-            bouche.fermer()
+            # ---- LA PREMIÈRE FIN : le modèle a fini d'écrire -------------
+            #
+            # DEUX FINS DISTINCTES, et la case dit laquelle libère le tour.
+            #
+            # DÉCOCHÉE — on ne rend pas la main avant d'avoir fini de parler,
+            # quel que soit le chemin de sortie (réponse, arrêt, panne du
+            # connecteur). Le tour n'est pas terminé tant qu'il se dit encore,
+            # et l'appelant rouvrirait le micro sur une phrase en cours. C'est
+            # le comportement d'aujourd'hui, à la ligne près.
+            #
+            # COCHÉE — le tour se termine ICI, avec la génération, et la
+            # lecture lui survit : elle appartient à la lecture, plus au tour.
+            # Ce qui attendait derrière part pendant que la voix lit encore,
+            # et la lecture, elle, va jusqu'au bout sans être abrégée.
+            decouple = self._decouple_ici()
+            if decouple:
+                # LE TOUR DE MESURE EN VOL, saisi AVANT de rendre la main :
+                # c'est celui-là que la fin de lecture devra clore, et non
+                # « celui qui sera en vol à ce moment-là » — ce sera peut-être
+                # déjà le suivant.
+                mien = rea.chrono().en_vol()
+                # DÉSIGNABLE D'ABORD, CLOSE ENSUITE. L'ordre compte : la
+                # lecture peut s'achever pendant `clore()`, et le rappel qui
+                # repose le drapeau doit trouver le drapeau posé.
+                self.lecture_en_cours = bouche
+                bouche.sur_fin_de_lecture(
+                    lambda b=bouche, t=mien: self._lecture_achevee(b, t))
+                bouche.clore()
+            else:
+                bouche.fermer()
             self.bouche = None
             # LE RÉSUMÉ PORTE TOUT CE QUI A ÉTÉ DIT, y compris ce qui a précédé
             # un appel d'outil. Il ne portait que la dernière salve, parce que
@@ -741,7 +894,10 @@ class Orchestrateur:
             # TOUTES les sorties — réponse, arrêt, panne. C'est après
             # `bouche.fermer()`, donc après le dernier mot prononcé : le tour
             # n'est pas terminé tant qu'il se dit encore.
-            rea.chrono().fini()
+            #
+            # DÉCOUPLÉ, elle part de l'autre fin — voir `_lecture_achevee`.
+            if not decouple:
+                rea.chrono().fini()
 
     def _lire(self, flux: Iterator, bouche: Optional["Bouche"] = None,
               codes: Optional[list] = None

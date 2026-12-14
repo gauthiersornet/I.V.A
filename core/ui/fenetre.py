@@ -3230,6 +3230,12 @@ class Fenetre(tk.Tk):
             # instrumenter : l'orchestrateur savait déjà tout cela, il ne le
             # disait qu'au journal de séance — qui n'est pas un écran.
             sur_etape=self._sur_etape,
+            # LA CASE DU TOUR DÉCOUPLÉ, lue au MOMENT où le tour se termine —
+            # même raison que l'en-tête juste au-dessus : la cocher en cours de
+            # séance doit mordre au tour suivant, sans rien relancer. Décochée,
+            # `tour()` attend la voix comme il l'a toujours fait.
+            decouple=lambda: bool(
+                self.config_.lire("core.tour_decouple", False)),
             trace=self._ouvrir_le_journal(cerveau),
             journal=logger)
         # ON NE DÉCLARE PAS UN CATALOGUE À UNE SESSION MORTE. `ouvrir_canal()`

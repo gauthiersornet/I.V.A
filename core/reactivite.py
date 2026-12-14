@@ -251,6 +251,42 @@ class Chronometre:
         if ligne is not None:
             self._ecrire(ligne)
 
+    # -- quand la mesure survit à son tour ------------------------------
+    #
+    # `t_premier_son` se date au lecteur, DERRIÈRE la synthèse. Tant que
+    # `tour()` attendait la voix, il était forcément posé avant la clôture.
+    # Le tour découplé (`docs/briefing_tour_decouple.md` § 3.1) rend la main à
+    # la fin de GÉNÉRATION : sur une réponse courte, ou derrière une lecture
+    # précédente qui tient encore le verrou de parole, le tour finit avant le
+    # premier son. Clore là écrirait `t_premier_son: null` sur un tour qui a
+    # parlé — c'est-à-dire exactement la mesure qu'on cherche, perdue.
+    #
+    # La lecture clôt donc elle-même, plus tard. Mais entre-temps un second
+    # tour a pu partir, et son envoi a déjà versé celui-ci sous le mot `doublé`
+    # : une clôture tardive qui ne regarderait pas DE QUI elle parle fermerait
+    # la ligne du tour suivant, à sa place et avant l'heure. D'où ces deux
+    # méthodes, et le `is` qui les relie.
+    def en_vol(self):
+        """Le tour qui vole, pour celui qui s'engage à le clore plus tard."""
+        try:
+            with self._verrou:
+                return self._courant
+        except Exception as e:                                # noqa: BLE001
+            self.journal.debug("⏱ relevé du tour en vol : %s", e)
+            return None
+
+    def fini_de(self, tour, clos: str = CLOS_FINI) -> None:
+        """Clôt CE tour-là — et seulement s'il vole encore. Sans effet sinon."""
+        ligne = None
+        try:
+            with self._verrou:
+                if tour is not None and self._courant is tour:
+                    ligne = self._rendre(self._courant, clos)
+        except Exception as e:                                # noqa: BLE001
+            self.journal.debug("⏱ clôture différée : %s", e)
+        if ligne is not None:
+            self._ecrire(ligne)
+
     # ------------------------------------------------------------------
     def _rendre(self, tour: dict, clos: str) -> dict:
         """Le tour, en millisecondes depuis son origine. **Sous verrou.**"""
