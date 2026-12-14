@@ -659,6 +659,89 @@ SCHEMA_CORPS: list[dict] = [
        onglet=PERIPHERIQUES, groupe="Écoute fine", avance=True,
        aide="Au-delà, la pause réflexe est coupée pour le reste du tour. La "
             "coupure ferme, elle, reste active."),
+
+    # ========================================================================
+    # L'ÉCHELLE D'INTERRUPTION — § 6.2 de `docs/briefing_tour_decouple.md`
+    # ========================================================================
+    #
+    # DÉCOCHÉE, ET CE N'EST PAS DE LA PRUDENCE DE PRINCIPE. Le barge-in
+    # d'aujourd'hui est un interrupteur : 1,2 s de parole lèvent une coupure
+    # FERME du tour entier, outils compris. L'échelle le remplace par quatre
+    # gestes — baisser, taire, reprendre, sauter — et change donc ce que
+    # produit le geste le plus courant de toute l'application. Cela se mesure
+    # en séance avant de se livrer coché.
+    _c("interruption_graduee", "booleen",
+       "Interrompre par paliers plutôt que d'un coup", False, VIF,
+       onglet=PERIPHERIQUES, groupe="Écoute fine", avance=True,
+       aide="Décoché, parler par-dessus la voix la coupe net, et le tour "
+            "entier avec — un « ah d'accord » coûte la réponse. Coché, la "
+            "voix BAISSE d'abord, se tait pour t'entendre, puis reprend la "
+            "phrase qu'elle venait de dire si tu n'as rien ajouté. Elle ne "
+            "saute que si tu insistes, et ce que tu as dit part alors au "
+            "modèle avec la phrase où il s'est arrêté. Pris en compte à la "
+            "lecture suivante."),
+    _c("interruption_ecoute_ms", "entier",
+       "Parole au-delà de laquelle la voix se tait (ms)", 400, VIF,
+       onglet=PERIPHERIQUES, groupe="Écoute fine", avance=True,
+       aide="En dessous, la voix a seulement baissé et remonte sans rien "
+            "répéter. Au-dessus, elle se tait — et c'est là qu'on entend "
+            "vraiment, puisqu'il n'y a plus de collision."),
+    _c("interruption_cumul_ms", "entier",
+       "Parole cumulée qui fait sauter la lecture (ms)", 900, VIF,
+       onglet=PERIPHERIQUES, groupe="Écoute fine", avance=True,
+       aide="La durée d'un « ah d'accord ». On additionne tout ce qui a été "
+            "dit par-dessus cette lecture-ci ; au-delà, ce qui restait à lire "
+            "est jeté et part au modèle. Le cumul s'oublie pendant que la "
+            "voix lit sans être coupée."),
+    _c("interruption_coupures_max", "entier",
+       "Coupures d'une même lecture avant qu'elle saute", 3, VIF,
+       onglet=PERIPHERIQUES, groupe="Écoute fine", avance=True,
+       aide="Le second critère, en plus du cumul : le premier atteint "
+            "décide, et le journal dit lequel. Seules comptent les coupures "
+            "qui ont fait TAIRE la voix. Avec les seuils par défaut, ce "
+            "plafond ne tranche que pour des coupures de 0,42 à 0,45 s — "
+            "au-delà, le cumul arrive toujours le premier. Mets 2 pour qu'il "
+            "serve davantage."),
+    _c("interruption_oubli_s", "decimal",
+       "Lecture tranquille après laquelle on oublie (s)", 10.0, VIF,
+       onglet=PERIPHERIQUES, groupe="Écoute fine", avance=True,
+       aide="Sans cet oubli, trois « mm » espacés sur une réponse d'une "
+            "minute finiraient par la jeter : le cumul mesurerait la durée de "
+            "la réponse autant que ton insistance."),
+    _c("interruption_baisse", "decimal",
+       "Niveau de la voix pendant une collision", 0.3, VIF,
+       onglet=PERIPHERIQUES, groupe="Écoute fine", avance=True,
+       aide="0 = muette, 1 = inchangée. Assez bas pour s'entendre parler "
+            "par-dessus, assez haut pour qu'elle reste suivie si l'on se "
+            "ravise."),
+    # LES TROIS LISTES — § 6.4 point 1. « Stop », « non », « attends » sont
+    # brefs et veulent dire l'inverse d'un « mm-hmm » : la durée seule les
+    # ferait reprendre la lecture. La durée décide tout de suite ; ces listes
+    # confirment ensuite, une fois le segment transcrit.
+    #
+    # ELLES NE JOUENT QUE SUR UN SEGMENT QUI NE CONTIENT RIEN D'AUTRE.
+    # « Non » seul arrête ; « non, ce n'est pas ce que je voulais » est une
+    # demande, et la jeter perdrait exactement ce qu'on tenait à dire.
+    _c("interruption_mots_arret", "texte", "Mots qui font JETER la lecture",
+       "stop, chut, silence, tais-toi, taisez-vous, arrête, arrêtez, "
+       "ça suffit, non", VIF,
+       onglet=PERIPHERIQUES, groupe="Écoute fine", avance=True, large=True,
+       aide="Séparés par des virgules. Ce qui restait à lire est jeté et RIEN "
+            "ne part au modèle : l'utilisateur a demandé le silence, pas une "
+            "réponse. Vider la case désarme la règle."),
+    _c("interruption_mots_attente", "texte", "Mots qui font ATTENDRE",
+       "attends, attendez, une seconde, deux secondes, un instant, "
+       "une minute, patiente", VIF,
+       onglet=PERIPHERIQUES, groupe="Écoute fine", avance=True, large=True,
+       aide="La voix reste tue au lieu de reprendre. Ce qui a été dit est "
+            "gardé — « attends » n'est pas une demande à laquelle répondre."),
+    _c("interruption_mots_ecoute", "texte", "Mots d'écoute",
+       "oui, ouais, ok, mm, mmh, hmm, hum, mhm, d'accord, ah d'accord, "
+       "ah oui, je vois, très bien, voilà, exact", VIF,
+       onglet=PERIPHERIQUES, groupe="Écoute fine", avance=True, large=True,
+       aide="Ceux-là suivent la règle de la durée : la voix baisse, se tait "
+            "s'ils durent, puis reprend la phrase qu'elle venait de dire."),
+
     _c("echo_guard_s", "decimal", "Traîne d'écho après la parole (s)", 1.5,
        VIF, onglet=PERIPHERIQUES, groupe="Qui parle", avance=True,
        aide="La fenêtre où l'on soupçonne l'écho : pendant que l'assistant "

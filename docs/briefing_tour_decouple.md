@@ -160,3 +160,131 @@ Copilot reste en vol jusqu'à trois minutes après qu'on lui a coupé la parole.
 
 Bancs existants à tenir verts : étapes 4 (orchestrateur), 6 (connecteurs), 14
 (barge-in), 26 (arbitrage vocal), 31 (instantané et veille).
+
+---
+
+## 6. La règle d'interruption, précisée le 2026-12-14
+
+*Arbitrage oral de Gauthier. Il précise les décisions 4 à 7 du § 2 : elles
+restent vraies pour la parole dite **avant** la lecture ; pour la parole dite
+**par-dessus** la lecture, c'est le code qui tranche, sur la durée.*
+
+### 6.1 Ce qui décide, c'est l'instant où l'on parle
+
+| L'utilisateur parle… | Ce que ça veut dire | Qui tranche | Geste |
+|---|---|---|---|
+| pendant que le modèle **génère**, rien n'est encore lu | un point de plus à prendre en compte | personne : c'est un ajout | la phrase part à la fin de génération, étiquetée « potentiel complément » (§ 3.3). Si la réponse précédente est en lecture quand elle arrive, **le modèle juge** : laisser finir, ou `voix.vider` (§ 3.4) |
+| **par-dessus la lecture** (collision avec la voix de l'agent) | il veut l'interrompre | **le code**, sur la durée de ce qu'il dit | l'échelle du § 6.2 |
+
+### 6.2 L'échelle, par-dessus la lecture
+
+1. **Dès la collision** : la voix **baisse**, puis se met en **pause** si la
+   parole dure, pour entendre l'utilisateur.
+2. **Parole brève** (sous le seuil) : la lecture **reprend à la phrase qu'elle
+   venait de dire**. Rien ne part au modèle.
+3. **Parole longue** (au-delà du seuil) : ce qui restait à lire est **jeté**,
+   et le segment part au modèle avec une enveloppe posée par l'application :
+
+       [J'ai interrompu ta réponse précédente. Elle a été entendue jusqu'à
+        « … dernière phrase lue … » ; N phrase(s) n'ont pas été lues.
+        Reprends-en ce qui reste pertinent dans ta nouvelle réponse.]
+
+   L'enveloppe se nourrit de `etat_de_lecture()` (§ 3.2, posé). Le modèle
+   n'a **aucun outil à appeler** dans ce cas : la lecture est déjà vidée.
+
+4. **Un cumul plutôt qu'un compteur.** *(Gauthier, 2026-12-14, remplace
+   l'idée du même jour de compter les coupures.)* On ne compte pas les
+   interruptions : on **additionne la durée de parole** dite par-dessus cette
+   lecture. Quand le cumul passe le seuil, la lecture saute comme au point 3,
+   et l'enveloppe porte **tout** ce qui a été dit. Une seule règle couvre
+   ainsi la parole longue et les coupures répétées.
+   - En **durée**, pas en mots ni en jetons : à l'instant de décider, le
+     texte n'existe pas encore.
+   - *Proposition : un cumul qui **fuit**.* Il se vide pendant que la voix
+     lit sans être coupée. Sans cela, trois « mm » espacés sur une réponse
+     d'une minute finiraient par la jeter. Le cumul repart de zéro à chaque
+     lecture neuve.
+
+5. **Et un plafond de coupures, en plus du cumul.** *(Gauthier, 2026-12-14.)*
+   À la troisième coupure d'une même lecture, elle saute, quel que soit le
+   cumul. Les deux critères coexistent ; le premier atteint décide.
+   *Propositions :* ne compte comme coupure que ce qui a provoqué une
+   **pause** (pas le « mm » qui fait seulement baisser la voix) ; le compte
+   s'oublie comme le cumul ; et le journal dit **lequel des deux critères a
+   tranché**, pour savoir après quelques séances si les deux servent.
+
+**Couper la lecture ne coupe pas l'agent.** S'il a fini de générer, il n'y a
+rien à interrompre. S'il génère encore (réponse longue, outils en cours),
+c'est une autre décision : § 6.4.
+
+### 6.2 bis Le seuil est TRÈS court (insistance de Gauthier, 2026-12-14)
+
+« Bref » veut dire **un mot d'écoute** : « oui », « ok », « ah d'accord »,
+« mm ». C'est la seule chose qui justifie de baisser la voix, éventuellement
+de la mettre en pause, puis de **reprendre**. Dès que ça dépasse — « ah oui
+mais je voulais aussi préciser… » — la lecture **saute**, sans attendre : la
+pause sert justement à bien entendre l'utilisateur, et ce qu'il dit part de
+toute façon au modèle.
+
+- Le seuil « parole longue » se cale donc sur la durée d'un mot d'écoute, de
+  l'ordre de la seconde, **pas** sur une phrase. À régler à l'oreille.
+- La durée décide tout de suite, parce que le texte n'existe pas encore. La
+  transcription **confirme ensuite** : un segment bref qui ne se lit pas comme
+  un mot d'écoute (« non », « stop », « attends ») suit sa classe (§ 6.4,
+  point 1), pas la reprise.
+- **Le modèle doit voir ce qui n'a pas été prononcé.** L'enveloppe dit où la
+  lecture s'est arrêtée : la dernière phrase entendue, et la phrase coupée
+  avec ses points de suspension. Les phrases suivantes ne sont pas recopiées :
+  le modèle a sa propre réponse dans son historique (décision 1 du § 2), il
+  lui suffit de savoir **à partir d'où** elle n'a pas été entendue.
+
+### 6.2 ter La pause sert à vérifier (Gauthier, 2026-12-14)
+
+La pause n'est pas seulement une politesse : c'est **le moment où l'on entend
+vraiment**. Voix tue, il n'y a plus de collision possible.
+
+- **Plus rien après la pause** : c'était un bruit, ou la voix de l'agent
+  captée par son propre micro. **Fausse alerte** : la lecture reprend, et
+  rien n'entre ni dans le cumul ni dans le compte.
+- **Encore de la parole après la pause** : c'est bien l'utilisateur. On
+  écoute, et tout ce qu'il dit est gardé, y compris ce qui a été capté
+  pendant la baisse, autant que la collision le permet.
+
+### 6.3 Ce que ça change dans le code existant
+
+- La baisse de volume **n'existe pas** : seul le palier pause
+  (`bargein_pause_ms`) est codé.
+- La coupure ferme d'aujourd'hui (`bargein_min_speech_ms`) lève une
+  interruption du **tour entier**. Elle doit devenir « jeter la lecture »,
+  sans toucher à un agent qui a fini.
+- Au casque, il n'y a pas de palier pause (§ 4.4) : même échelle partout.
+- La fenêtre de 1,5 s après une lecture (§ 4.3) disparaît : hors lecture, une
+  parole est un ajout, jamais une coupure.
+
+### 6.4 À trancher, par Gauthier
+
+1. **Les mots d'arrêt.** « Stop », « non », « attends » sont brefs et veulent
+   dire l'inverse d'un « mm-hmm ». La durée seule les ferait reprendre la
+   lecture. *Proposition : une petite liste de classes reconnues en code,
+   comme dans `voix/arbitrage.py` — arrêt = jeter sans rien envoyer ;
+   attente = rester en pause.*
+2. **Le « mm-hmm » d'écoute.** Avec baisse, pause puis reprise à la phrase
+   précédente, chaque acquiescement fait **répéter une phrase**. *Proposition :
+   sous un seuil très court, la voix baisse et remonte, sans pause ni
+   reprise.* Trois seuils, donc, tous réglables.
+3. **L'agent qui génère encore quand on jette la lecture.** *Proposition : on
+   interrompt sa génération (`interrompre_tour`), sauf si un outil à effet est
+   déjà parti — celui-là finit, et l'enveloppe le dit.*
+5. **Que devient la première parole brève si la lecture va au bout ?** Elle
+   portait peut-être un élément utile, et la règle du point 2 ne l'envoie
+   pas. *Proposition : elle est gardée, et part à la fin de la lecture comme
+   « potentiel complément » (§ 3.3). On ne perd jamais ce que l'utilisateur
+   a dit.*
+6. **Le compteur et le « mm-hmm ».** Avec la règle du point 4, deux
+   acquiescements pendant une longue réponse jetteraient la lecture. Le
+   seuil très court du point 2 ci-dessus devient donc nécessaire : *ce qui
+   est sous ce seuil ne compte pas comme une interruption.*
+4. **Le seuil « parole longue »** : en durée, ou en nombre de mots une fois
+   transcrit ? *Proposition : la durée pour décider vite de jeter, puisque le
+   texte n'existe pas encore à cet instant (voir `briefing_envoi_speculatif.md`
+   § 8.4).*

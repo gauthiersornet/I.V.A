@@ -72,6 +72,46 @@ class Lecteur:
         self._parle = False
         self._fin_a = 0.0
         self._flux = None
+        # LE NIVEAU, ET IL N'EXISTAIT PAS — § 6.3 du tour découplé, en toutes
+        # lettres : « la baisse de volume n'existe pas ». Seul le palier pause
+        # était codé, c'est-à-dire tout ou rien.
+        #
+        # Il se pose depuis un AUTRE fil que celui qui joue — le rappel de
+        # capture, quand une collision commence — et se lit dans le rappel
+        # audio. Un flottant lu et écrit sans verrou : en Python c'est
+        # atomique, et un verrou sur le fil audio du pilote se paierait en
+        # craquements.
+        self._gain = 1.0
+
+    # -- le niveau -----------------------------------------------------------
+    @property
+    def gain(self) -> float:
+        return self._gain
+
+    def attenuer(self, gain: float) -> None:
+        """Baisse la voix SANS l'arrêter — l'échelle d'interruption, palier 1.
+
+        Elle prend effet au milieu d'une phrase, et c'est tout son intérêt :
+        dès la collision, pas à la phrase suivante. Un niveau hors de [0, 1]
+        est ramené dans l'intervalle plutôt qu'appliqué — au-dessus de 1 on
+        sature, en dessous de 0 on inverse la phase, et aucun des deux n'est
+        ce qu'on demandait.
+        """
+        try:
+            g = float(gain)
+        except (TypeError, ValueError):
+            return
+        self._gain = min(1.0, max(0.0, g))
+
+    def _appliquer(self, bout):
+        """Le niveau, appliqué à une bouchée. **Sur le fil audio du pilote.**
+
+        À plein, on rend le tableau TEL QUEL : une multiplication par 1,0 sur
+        chaque bouchée de chaque phrase, pour rien, sur le fil où tout ce
+        qu'on ajoute se paie en craquements.
+        """
+        g = self._gain
+        return bout if g >= 1.0 else bout * g
 
     # -- ce que le filtrage d'écho a besoin de savoir -----------------------
     @property
@@ -297,7 +337,11 @@ class Lecteur:
             i = pose["i"]
             bout = signal[i:i + trames]
             n = len(bout)
-            sortie[:n, 0] = bout
+            # LE NIVEAU S'APPLIQUE ICI, et nulle part ailleurs : c'est le seul
+            # endroit où une baisse se fait entendre AU MILIEU d'une phrase.
+            # Posée plus haut, elle ne prendrait qu'à la phrase suivante —
+            # c'est-à-dire trop tard pour une collision.
+            sortie[:n, 0] = self._appliquer(bout)
             pose["i"] = i + n
             if n < trames:
                 sortie[n:, 0] = 0.0

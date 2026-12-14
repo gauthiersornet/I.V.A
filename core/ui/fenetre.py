@@ -84,6 +84,7 @@ from core.ui import voix as uv
 from core.voix import arbitrage as av
 from core.voix import carnet as cr
 from core.voix import chaine as ch
+from core.voix import echelle as ec
 from core.voix import roles as vr
 from core.voix import lecteur as lct
 from core.voix import moteurs as mt
@@ -526,6 +527,15 @@ class Fenetre(tk.Tk):
         # Ce qui a été dit PENDANT un tour, et qui part dès qu'il se termine.
         # Une seule place : voir `_mettre_en_attente`.
         self._en_attente: Optional[tuple] = None
+        # L'ENVELOPPE D'UNE LECTURE QU'ON VIENT DE JETER — § 6.2 point 3.
+        #
+        # Elle est POSÉE À L'INSTANT DE LA COUPURE et consommée par la
+        # prochaine parole qui part : entre les deux il y a Whisper,
+        # c'est-à-dire deux à onze secondes. La durée décide tout de suite,
+        # le texte arrive après — et l'enveloppe doit porter l'état de la
+        # lecture AU MOMENT OÙ ON L'A COUPÉE, pas celui d'une lecture qui
+        # n'existe plus.
+        self._enveloppe_interruption = ""
         # LE JETON DE SESSION — § 3.5. Les deux chargements tournent sur des
         # fils de travail qui vivent trente à quarante secondes, et rien ne les
         # rappelait : un ⏹ pendant le lancement ne les touchait pas.
@@ -1697,6 +1707,10 @@ class Fenetre(tk.Tk):
         `finally` retrouvera un drapeau déjà baissé, ce qui ne coûte rien.
         """
         self.interruption.lever("bouton ⏹")
+        # ET L'ENVELOPPE D'INTERRUPTION TOMBE. Elle annonçait au modèle une
+        # lecture coupée par l'échelle ; après un ⏹ elle se collerait à la
+        # prochaine phrase, qui n'a rien interrompu du tout.
+        self._enveloppe_interruption = ""
         n = self.file.interrompre("bouton ⏹")
         n += self.outils.interrompre("bouton ⏹")
         self.zone.interrompre()
@@ -3364,6 +3378,142 @@ class Fenetre(tk.Tk):
         return per.index(per.nom_effectif(self.config_, per.ENTREE),
                          per.ENTREE, self.config_.lire("core.input_device"))
 
+    # ==================================================================
+    # L'échelle d'interruption — § 6.2 du tour découplé
+    # ==================================================================
+    def _graduee(self) -> bool:
+        """La case `interruption_graduee`. Ne lève jamais."""
+        try:
+            return bool(self.config_.lire("core.interruption_graduee", False))
+        except Exception:                                     # noqa: BLE001
+            return False
+
+    def _lecture_en_cours(self) -> bool:
+        """Une lecture est-elle en train de se faire entendre ?
+
+        Ce n'est PAS « un tour en vol » : découplé, le tour peut être fini depuis
+        une minute pendant que la voix lit encore, et c'est exactement la
+        situation où une parole dite par-dessus doit être gardée.
+        """
+        k = self.chaine
+        try:
+            return bool(k is not None and k.en_lecture)
+        except Exception:                                     # noqa: BLE001
+            return False
+
+    def _lecture_interrompue(self, interrompue) -> None:
+        """L'échelle a jeté la lecture. **Fil Tk.**
+
+        Trois décisions séparées (§ 6.2 point 8), et on les prend dans cet
+        ordre :
+
+          1. **ce que fait la voix** — déjà fait, la chaîne a jeté ;
+          2. **ce que devient le modèle** — `interrompre_la_generation`, qui
+             refuse d'elle-même s'il a fini ou si un outil à effet est parti ;
+          3. **ce qu'on lui dit** — l'enveloppe, posée ici et consommée par la
+             prochaine parole qui part.
+
+        L'ordre compte : c'est l'interruption qui NOMME l'outil encore en vol,
+        et l'enveloppe doit le dire au modèle pour qu'il ne le relance pas.
+        """
+        critere = getattr(interrompue, "critere", "") or "durée"
+        self._dire(f"🎚 lecture interrompue — critère « {critere} » "
+                   f"(cumul {getattr(interrompue, 'cumul_ms', 0)} ms, "
+                   f"{getattr(interrompue, 'coupures', 0)} coupure(s))")
+        outil = ""
+        o = self.orchestrateur
+        if o is not None:
+            outil = getattr(o, "outil_a_effet", "") or ""
+            coupe, dit = o.interrompre_la_generation(
+                f"interruption graduée ({critere})")
+            self._dire(f"   {'⏹' if coupe else '↻'} {dit}")
+        self._enveloppe_interruption = ent.enveloppe_interruption(
+            getattr(interrompue, "lues", None),
+            getattr(interrompue, "en_cours", ""),
+            getattr(interrompue, "restantes", None), outil=outil)
+        self._rafraichir_etat()
+
+    def _lecture_finie(self) -> None:
+        """Une lecture vient de s'achever — § 6.2 point 6. **Fil Tk.**
+
+        « Si la lecture va au bout après une parole gardée : cette parole part
+        à la fin, comme un message ordinaire en attente. »
+
+        **Rien ici quand la case est décochée** : la place d'attente se vide
+        déjà à la fin du tour, et décochée une lecture ne survit jamais à son
+        tour. Ajouter un second point de départ changerait le comportement
+        d'aujourd'hui, ce que la case promet de ne pas faire.
+        """
+        if not self._graduee():
+            return
+        if self._tour_en_vol and self._fil_tour_vivant():
+            # LE TOUR S'EN CHARGERA. Partir d'ici lancerait un second tour sur
+            # la même console, et chez Copilot deux messages tapés dans le même
+            # champ mêlent les deux conversations.
+            return
+        attente, self._en_attente = self._en_attente, None
+        if attente is None:
+            return
+        texte, pieces = attente
+        self._dire(f"   ⏳ la lecture est finie — ça part : {texte[:60]}")
+        self._soumettre(texte, pieces)
+
+    def _parole_par_dessus_la_lecture(self, phrase) -> bool:
+        """La transcription CONFIRME ce que la durée a décidé — § 6.4 point 1.
+
+        Rend `True` quand la phrase a été consommée ici et ne doit pas partir
+        au modèle. Trois classes, et deux seulement agissent :
+
+          • **arrêt** (« stop », « non », « tais-toi ») — on jette ce qui
+            restait à lire et RIEN ne part. Il a demandé le silence, pas une
+            réponse ;
+          • **attente** (« attends », « une seconde ») — la voix reste tue, et
+            ce qu'il a dit est gardé. « Attends » n'est pas une demande à
+            laquelle répondre. La pause est bornée par `segment_max_ms` : si
+            personne ne la lève, la lecture repart d'elle-même au bout d'un
+            tour de parole, avec un avertissement.
+          • **mot d'écoute** — rien de particulier : la règle de la durée a
+            déjà tout fait.
+
+        **La classe ne se reconnaît que sur un segment qui ne contient RIEN
+        d'autre**, et c'est ce qui rend la règle utilisable : « non » seul
+        arrête, « non, ce n'est pas ce que je voulais » est une demande.
+        """
+        if not self._graduee():
+            return False
+        k = self.chaine
+        if k is None:
+            return False
+        en_lecture = self._lecture_en_cours()
+        if not en_lecture and not self._enveloppe_interruption:
+            # Ni lecture en cours, ni lecture jetée à l'instant : cette parole
+            # n'a été dite par-dessus rien du tout.
+            return False
+        try:
+            classe = k.echelle.classer(phrase.texte)
+        except Exception as e:                                # noqa: BLE001
+            logger.debug("🎚 classement impossible : %s", e)
+            return False
+        if classe == ec.ARRET:
+            if en_lecture:
+                k.jeter_la_lecture("mot d'arrêt")
+            # ET L'ENVELOPPE TOMBE AVEC. Elle annonçait au modèle une parole
+            # qui ne part pas : la laisser posée la collerait à la phrase
+            # SUIVANTE, qui n'a rien interrompu.
+            self._enveloppe_interruption = ""
+            attente, self._en_attente = self._en_attente, None
+            self._dire("   🔇 silence demandé — la lecture est jetée, "
+                       "rien ne part au modèle"
+                       + (" (et ce qui attendait est abandonné)"
+                          if attente is not None else ""))
+            return True
+        if classe == ec.ATTENTE and en_lecture:
+            k.suspendre_la_lecture()
+            self._mettre_en_attente(phrase.texte, [])
+            self._dire("   ⏸ la voix attend — ce que tu as dit est gardé")
+            return True
+        return False
+
     def _mettre_en_attente(self, texte: str, pieces) -> None:
         """Une parole arrivée pendant qu'un tour vole. **Fil Tk.**
 
@@ -3431,6 +3581,39 @@ class Fenetre(tk.Tk):
         if self._tour_en_vol:
             self._mettre_en_attente(texte, pieces)
             return
+        # LA PAROLE DITE PAR-DESSUS UNE LECTURE EST GARDÉE, PAS ENVOYÉE —
+        # § 6.2 point 3. Elle partira à la fin de la lecture (point 6), ou
+        # avec l'enveloppe si la lecture saute (point 5).
+        #
+        # CE CAS N'EXISTE QUE SI LES DEUX CASES SONT COCHÉES, et c'est pour
+        # cela qu'il est ici plutôt que confondu avec le précédent : sans
+        # `tour_decouple`, le tour vole pendant toute la lecture et la garde du
+        # dessus suffit. Découplé, le tour peut être fini depuis une minute
+        # pendant que la voix lit encore — et une parole dite là-dessus partait
+        # alors sur-le-champ, c'est-à-dire par-dessus la voix qu'elle
+        # interrompait.
+        if self._graduee() and self._lecture_en_cours():
+            self._mettre_en_attente(texte, pieces)
+            return
+        if self._graduee():
+            # TOUT CE QU'IL A DIT PAR-DESSUS CETTE LECTURE PART EN UN SEUL
+            # MESSAGE — § 6.2 point 5. Deux « ah d'accord » à deux secondes
+            # d'écart sont deux segments, donc deux transcriptions : les
+            # envoyer séparément ferait répondre le modèle à chacun alors que
+            # l'utilisateur, lui, tenait un seul propos.
+            attente, self._en_attente = self._en_attente, None
+            if attente is not None:
+                texte = f"{attente[0]} {texte}".strip()
+                pieces = list(attente[1] or []) + list(pieces or [])
+            # ET L'ENVELOPPE SE POSE DEVANT. Elle porte ce que l'historique ne
+            # contient pas : où la voix s'est arrêtée. Elle se CONSOMME —
+            # laissée posée, elle se collerait à la phrase suivante, qui n'a
+            # rien interrompu.
+            if self._enveloppe_interruption:
+                ligne, self._enveloppe_interruption = (
+                    self._enveloppe_interruption, "")
+                texte = ent.coller(texte, ligne)
+                self._dire(f"   🎚 {ligne}")
         # ET LE TOUR S'OUVRE ICI, avant que quoi que ce soit ne parte. Le
         # faire au fond de l'orchestrateur, c'était le faire après la synthèse
         # de la première phrase : une coupure restée levée les mangeait toutes.
@@ -3917,6 +4100,12 @@ class Fenetre(tk.Tk):
             assistant=self.carnet.assistant,
             sur_phrase=lambda p: self.after(0, self._phrase_entendue, p),
             sur_rejet=lambda m: self.after(0, self._dire, m),
+            # L'ÉCHELLE D'INTERRUPTION — § 6.2. Les deux rappels arrivent du
+            # FIL AUDIO : on ne fait rien ici que sauter sur celui de Tk, et
+            # c'est le troisième point du contrat de fil (REPRISE § 4.4).
+            sur_interruption=lambda i: self.after(
+                0, self._lecture_interrompue, i),
+            sur_fin_de_lecture=lambda: self.after(0, self._lecture_finie),
             interruption=self.interruption,
             # LA SORTIE CHOISIE À L'ÉCRAN, PAS SEULEMENT L'INDEX FORCÉ.
             #
@@ -4130,6 +4319,11 @@ class Fenetre(tk.Tk):
         if ecoute.dit:
             self._dire(f"   {ecoute.dit}")
         if ecoute.consommee:
+            return
+        # LA TRANSCRIPTION CONFIRME CE QUE LA DURÉE A DÉCIDÉ — § 6.4 point 1.
+        # « Stop » est bref et veut l'inverse d'un « mm-hmm » : la durée seule
+        # le ferait reprendre la lecture.
+        if self._parole_par_dessus_la_lecture(phrase):
             return
         # ET ÇA PART AU CERVEAU. Même point de jonction que la saisie clavier :
         # les deux voies produisent exactement le couple (texte, pièces) que

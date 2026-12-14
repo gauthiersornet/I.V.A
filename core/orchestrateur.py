@@ -533,6 +533,21 @@ class Orchestrateur:
         # la désigne, le ⏹ ne sait plus quoi couper et l'écran ne sait plus
         # qu'une voix parle. `None` dès que la lecture s'achève.
         self.lecture_en_cours: Optional[Bouche] = None
+        # LE MODÈLE ÉCRIT-IL ENCORE ? — § 6.2 point 8 du tour découplé.
+        #
+        # « Couper la lecture ne coupe pas l'agent. S'il a fini de générer, il
+        # n'y a rien à interrompre. » Encore faut-il le SAVOIR : sans ce
+        # drapeau, l'échelle d'interruption appellerait `interrompre_tour()` à
+        # chaque saut de lecture, y compris sur un tour terminé depuis une
+        # minute — et chez Copilot cela veut dire envoyer une touche d'arrêt
+        # dans une page qui n'attend plus rien.
+        self.generation_en_cours = False
+        # ET L'OUTIL À EFFET DÉJÀ PARTI. Celui-là FINIT : abandonner une frappe
+        # de texte ou un envoi de courriel à moitié fait est pire que de le
+        # laisser aller jusqu'au bout. Le NOM, et non un booléen : l'enveloppe
+        # le dit au modèle, qui sinon relancerait l'outil en croyant qu'il n'a
+        # pas eu lieu.
+        self.outil_a_effet = ""
 
     # ------------------------------------------------------------------
     # § 7.3 — le verrou de la session sans trace
@@ -684,6 +699,41 @@ class Orchestrateur:
         # ligne à lui ne doit pas se refermer sur la fin de la lecture d'avant.
         rea.chrono().fini_de(mien)
 
+    def interrompre_la_generation(self, motif: str) -> tuple[bool, str]:
+        """JETER LA LECTURE N'INTERROMPT PAS L'AGENT — § 6.2 point 8.
+
+        Trois choses restent séparées, chacune avec sa décision : ce que fait
+        la voix, ce que devient le modèle, et ce qu'on lui dit de ce qui a été
+        entendu. Celle-ci est la deuxième, et elle a deux gardes :
+
+          • **le modèle a fini d'écrire** — il n'y a rien à interrompre.
+            Appeler le connecteur ici enverrait un ordre d'arrêt dans une page
+            qui n'attend plus rien, et chez Copilot cela se voit à l'écran ;
+          • **un outil à effet est déjà parti** — celui-là finit. Une frappe de
+            texte à moitié faite, un courriel à moitié envoyé, c'est pire que
+            de laisser l'outil aller jusqu'au bout. L'enveloppe le DIT au
+            modèle, pour qu'il ne le relance pas en croyant qu'il n'a pas eu
+            lieu.
+
+        Rend `(interrompu, ce qu'on en dit)`. Le second part au fil de la
+        conversation : un geste sans effet doit s'annoncer comme tel, sinon on
+        le refait.
+        """
+        if not self.generation_en_cours:
+            return False, ("le modèle avait fini d'écrire — il n'y avait rien "
+                           "à interrompre")
+        if self.outil_a_effet:
+            return False, (f"l'outil « {self.outil_a_effet} » est déjà parti "
+                           f"— il va jusqu'au bout")
+        try:
+            self.connecteur.interrompre_tour()
+        except Exception as e:                                # noqa: BLE001
+            self.journal.debug("⏹ le cerveau n'a pas pris l'interruption : "
+                               "%s", e)
+            return False, f"le cerveau n'a pas pris l'interruption ({e})"
+        self.journal.info("⏹ génération interrompue — %s", motif)
+        return True, "génération interrompue"
+
     def tour(self, texte: str, pieces: Sequence[ct.Piece] = ()) -> Resume:
         """Un tour complet, relances comprises. Ne lève jamais.
 
@@ -733,6 +783,16 @@ class Orchestrateur:
             rea.chrono().fini()
             return r
 
+        # LA GÉNÉRATION COMMENCE ICI — le marqueur du § 6.2 point 8, et il est
+        # posé à l'ENTRÉE DU `try` qui le repose, jamais avant.
+        #
+        # Je l'avais posé dès l'entrée de `tour()`. Deux sorties précèdent ce
+        # bloc-ci — l'arrêt de session et le connecteur qui lève à l'envoi — et
+        # aucune des deux ne passe par un `finally` : le drapeau serait resté
+        # levé pour le reste de la séance, et l'échelle aurait interrompu une
+        # génération qui n'a jamais commencé. Ni l'une ni l'autre de ces deux
+        # sorties n'a rien envoyé : rien ne génère, et le drapeau dit vrai.
+        self.generation_en_cours = True
         try:
             vides = 0
             for relance in range(self.tours_max):
@@ -845,6 +905,12 @@ class Orchestrateur:
             self.journal.warning("🔧 %s", r.motif_arret)
             return r
         finally:
+            # LA GÉNÉRATION EST FINIE, et c'est ici qu'elle l'est — avant
+            # même la question de la lecture. Un outil encore annoncé à cet
+            # instant serait un outil dont le `finally` de `_un_appel` n'est
+            # jamais passé : on le repose aussi, par sûreté.
+            self.generation_en_cours = False
+            self.outil_a_effet = ""
             # ---- LA PREMIÈRE FIN : le modèle a fini d'écrire -------------
             #
             # DEUX FINS DISTINCTES, et la case dit laquelle libère le tour.
@@ -1010,6 +1076,14 @@ class Orchestrateur:
         porter = getattr(getattr(module, "hote", None), "porter_accord", None)
         contexte = (porter(decision.caviarder) if callable(porter)
                     else contextlib.nullcontext())
+        # L'OUTIL À EFFET S'ANNONCE AVANT DE PARTIR, et se repose par un
+        # `finally` — § 6.2 point 8. Le poser sans le reposer par le chemin
+        # d'exception laisserait l'échelle croire qu'une frappe de texte est
+        # encore en vol pour le reste de la séance : elle n'interromprait plus
+        # jamais la génération, et l'enveloppe annoncerait au modèle un outil
+        # qui a échoué il y a dix minutes.
+        if ct.a_effet(outil.get("risque")):
+            self.outil_a_effet = appel.nom
         try:
             with contexte:
                 res = module.appeler(appel.nom.split(SEPARATEUR, 1)[-1],
@@ -1019,6 +1093,8 @@ class Orchestrateur:
             self.journal.warning("🧩 %s a levé sur « %s » : %s", ident,
                                  appel.nom, e)
             return ct.Resultat.refus(f"« {appel.nom} » a échoué : {e}")
+        finally:
+            self.outil_a_effet = ""
         if not isinstance(res, ct.Resultat):
             return ct.Resultat.refus(
                 f"« {appel.nom} » n'a pas rendu un Resultat")

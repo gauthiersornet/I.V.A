@@ -169,5 +169,99 @@ def coller(texte: str, ligne: str) -> str:
     return f"{ligne}\n\n{texte}"
 
 
+# ============================================================================
+# L'ENVELOPPE D'UNE LECTURE INTERROMPUE — § 6.2 du tour découplé
+# ============================================================================
+#
+# POSÉE PAR L'APPLICATION, JAMAIS PAR UN MODÈLE, comme `entete_envoi` : c'est
+# un gabarit, et il porte ce que l'historique NE CONTIENT PAS — où en était la
+# voix quand on l'a coupée.
+#
+# Elle ne recopie PAS ce qui n'a pas été lu (décision 1 du § 2) : le modèle a
+# sa propre réponse dans son historique, et chez Copilot on ne peut pas la
+# « désenvoyer ». Il lui suffit de savoir À PARTIR D'OÙ elle n'a pas été
+# entendue. C'est pour cela qu'on cite la dernière phrase entendue et la phrase
+# coupée, et rien de plus.
+
+# Une phrase citée ne dépasse pas cette longueur. L'enveloppe est un REPÈRE,
+# pas une recopie : une phrase de quatre cents caractères remise devant la
+# demande de l'utilisateur noierait la demande.
+CITATION_MAX = 160
+
+
+def _citer(phrase: str) -> str:
+    """La phrase, écourtée au mot près si elle est démesurée."""
+    p = " ".join(str(phrase or "").split())
+    if len(p) <= CITATION_MAX:
+        return p
+    return p[:CITATION_MAX].rsplit(" ", 1)[0] + "…"
+
+
+def _en_suspens(phrase: str) -> str:
+    """La phrase coupée, RENDUE À SON SUSPENS — « Je disais que… ».
+
+    On retire sa ponctuation finale avant les points de suspension. Sans cela
+    l'enveloppe écrit « Coupée.… » : un point qui dit « c'est fini » suivi de
+    trois qui disent le contraire. Et ce n'est pas cosmétique — c'est
+    précisément le fait que la phrase N'A PAS été entendue jusqu'au bout que
+    l'enveloppe est là pour dire.
+    """
+    p = _citer(phrase).rstrip(" .!?…;:,")
+    return f"{p}…" if p else ""
+
+
+def enveloppe_interruption(lues, en_cours, restantes, *,
+                           outil: str = "") -> str:
+    """Le bloc à coller devant ce que l'utilisateur a dit. **Ne lève jamais.**
+
+    Les trois premiers paramètres sont le relevé de `Chaine.etat_de_lecture()`,
+    saisi à l'instant de la coupure — pas une trame plus tard, la lecture
+    continuerait d'avancer.
+
+    Trois cas, et le premier compte le plus (§ 3.3) : **si rien n'a encore été
+    prononcé, le dire**, sans quoi le modèle écrit « comme je le disais » sur
+    une réponse que personne n'a entendue.
+
+    `outil` nomme un outil à effet déjà parti (§ 6.2 point 8) : celui-là va
+    jusqu'au bout, et le modèle doit savoir que son résultat lui reviendra —
+    sinon il le relancera.
+    """
+    try:
+        dites = [str(p) for p in (lues or []) if str(p or "").strip()]
+        coupee = _en_suspens(en_cours or "")
+        reste = len([p for p in (restantes or []) if str(p or "").strip()])
+    except Exception:                                         # noqa: BLE001
+        dites, coupee, reste = [], "", 0
+
+    morceaux = ["J'ai interrompu ta réponse précédente."]
+    if not dites and not coupee:
+        # LE CAS QUI COMPTE LE PLUS. Rien n'a été prononcé : le modèle ne doit
+        # surtout pas croire qu'on l'a entendu.
+        morceaux.append("Elle n'avait pas encore commencé à être lue : tu peux "
+                        "la considérer comme non entendue.")
+    else:
+        if dites:
+            morceaux.append(f"Elle a été entendue jusqu'à "
+                            f"« {_citer(dites[-1])} »")
+            if coupee:
+                morceaux[-1] += f", puis coupée sur « {coupee} »."
+            else:
+                morceaux[-1] += "."
+        else:
+            morceaux.append(f"Elle a été coupée dès sa première phrase, "
+                            f"sur « {coupee} ».")
+        if reste:
+            morceaux.append(f"{reste} phrase(s) n'ont pas été lues — ne les "
+                            f"redis pas telles quelles, tu les as dans ton "
+                            f"historique.")
+    if outil:
+        morceaux.append(f"L'outil « {outil} » était déjà parti : il va "
+                        f"jusqu'au bout, et son résultat te reviendra.")
+    morceaux.append("Reprends-en ce qui reste pertinent dans ta nouvelle "
+                    "réponse.")
+    return "[" + " ".join(morceaux) + "]"
+
+
 __all__ = ["MODELE_DEFAUT", "JOURS", "MOIS", "MOMENTS", "moment_de", "champs",
-           "rendre", "entete", "coller"]
+           "rendre", "entete", "coller", "enveloppe_interruption",
+           "CITATION_MAX"]

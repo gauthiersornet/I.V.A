@@ -615,6 +615,20 @@ def _rang_risque(r: str) -> int:
     return _RANG_RISQUE.get(r, _RANG_RISQUE[DESTRUCTION])
 
 
+def a_effet(risque: Optional[str]) -> bool:
+    """Cet outil-là FAIT-il quelque chose au monde ? § 6.2 point 8.
+
+    Une lecture se rejoue ; une écriture, un envoi, une frappe au clavier, non.
+    La distinction décide s'il est encore temps d'interrompre la génération
+    quand on jette la lecture : abandonner une frappe à moitié faite serait
+    pire que la laisser aller jusqu'au bout.
+
+    Un risque illisible vaut un effet, comme partout (invariant 1) : on attend
+    plutôt que de couper au milieu de quelque chose qu'on ne sait pas nommer.
+    """
+    return str(risque or "") != LECTURE
+
+
 # ============================================================================
 # Les méta d'un outil — § 3.3
 # ============================================================================

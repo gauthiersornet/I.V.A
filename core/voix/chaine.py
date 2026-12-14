@@ -55,6 +55,7 @@ from typing import Callable, Optional
 
 from core import reactivite as rea
 from core.voix import bargein as bg
+from core.voix import echelle as ec
 from core.voix import diarisation as di
 from core.voix import filtre_parole as fp
 from core.voix import micro as mi
@@ -260,6 +261,14 @@ class Chaine:
                  sur_phrase: Optional[Callable[[Phrase], None]] = None,
                  sur_rejet: Optional[Callable[[str], None]] = None,
                  sur_segment: Optional[Callable] = None,
+                 # L'ÉCHELLE A PRÉVENU QUE LA LECTURE SAUTE — § 6.2 point 3.
+                 # Appelé DEPUIS LE FIL AUDIO : l'application doit repasser par
+                 # `after()`. Elle y compose l'enveloppe et décide du sort du
+                 # modèle ; la chaîne, elle, ne sait pas ce qu'est un tour.
+                 sur_interruption: Optional[Callable] = None,
+                 # UNE LECTURE VIENT DE S'ACHEVER, quelle qu'en soit la cause.
+                 # C'est le moment où une parole GARDÉE part enfin (point 6).
+                 sur_fin_de_lecture: Optional[Callable[[], None]] = None,
                  interruption: Optional[Interruption] = None,
                  lecteur=None,
                  horloge: Callable[[], float] = time.monotonic,
@@ -279,6 +288,8 @@ class Chaine:
         # parlait, rien ne remontait, et rien ne disait si c'était l'écoute,
         # la transcription ou le rôle qui avait écarté.
         self._sur_segment = sur_segment or (lambda _s: None)
+        self._sur_interruption = sur_interruption or (lambda _i: None)
+        self._sur_fin_de_lecture = sur_fin_de_lecture or (lambda: None)
         self.interruption = interruption if interruption is not None \
             else Interruption(self.journal)
 
@@ -292,6 +303,10 @@ class Chaine:
                             journal=self.journal)
         self.bargein = bg.BargeIn(cfg, echo=self.echo, horloge=horloge,
                                   journal=self.journal)
+        # L'ÉCHELLE D'INTERRUPTION — § 6.2. Elle vit À CÔTÉ du barge-in et
+        # non à sa place : la case `interruption_graduee` choisit laquelle des
+        # deux tranche, et décochée c'est le barge-in, à la ligne près.
+        self.echelle = ec.Echelle(cfg, horloge=horloge, journal=self.journal)
         self.suivi = di.Suivi(cfg, empreinteur=empreinte, voix=voix or {},
                               generosites=generosites or {},
                               assistant=assistant,
@@ -865,7 +880,8 @@ class Chaine:
         self._parlait = il_parle
 
         if not il_parle and depuis > self.echo.garde_s and \
-                not self.bargein.en_pause and self.bargein.ms_parole == 0:
+                not self.bargein.en_pause and self.bargein.ms_parole == 0 \
+                and not self.echelle.active:
             # Rien à surveiller : ni lecture en cours, ni traîne, ni parole
             # déjà commencée. On ne paie rien.
             self._fenetre_echo = []
@@ -1095,6 +1111,19 @@ class Chaine:
                 # sur un mélange ne vaut rien. On garde donc le verdict d'écho
                 # tel qu'il a été mesuré — c'est le moment où il est fiable.
 
+        if self.graduee:
+            # L'ÉCHELLE PREND LA MAIN — § 6.2, et le barge-in n'est pas
+            # consulté DU TOUT. Ses deux verdicts — pause réflexe et coupure
+            # ferme — sont précisément ce que l'échelle remplace : les laisser
+            # courir en parallèle ferait agir deux machines sur la même voix,
+            # et la coupure ferme lèverait le drapeau du tour entier que le
+            # point 8 veut justement laisser tranquille.
+            self._agir_echelle(self.echelle.trame(
+                vive.parle, assistant_parle=il_parle,
+                vad=vive.derniere_proba >= vive.seuil,
+                nous=self._verdict_echo, droit=self._droit_de_couper))
+            return
+
         v = self.bargein.trame(vive.parle, assistant_parle=il_parle,
                                # LE VERDICT DE CETTE TRAME-CI, à côté de
                                # « un segment est ouvert ». Le second enjambe
@@ -1204,6 +1233,141 @@ class Chaine:
             # Et rouvrir le tour ici effacerait aussi le plafond de fausses
             # alertes — donc rearmerait la pause réflexe que ce plafond venait
             # justement de couper.
+
+    # ==================================================================
+    # L'échelle d'interruption — § 6.2 du tour découplé
+    # ==================================================================
+    @property
+    def graduee(self) -> bool:
+        """La case `interruption_graduee` est-elle cochée ?
+
+        **Relue à chaque trame**, et non figée à la construction : on la coche
+        en séance pour essayer, et un réglage qui ne prendrait qu'au prochain
+        lancement serait un réglage qu'on tourne sans effet. Ne lève jamais —
+        une configuration illisible rend le comportement d'aujourd'hui, pas une
+        panne de voix.
+        """
+        try:
+            return bool(self.cfg.lire("core.interruption_graduee", False))
+        except Exception:                                     # noqa: BLE001
+            return False
+
+    @property
+    def en_lecture(self) -> bool:
+        """Une lecture est-elle en cours ? Lu depuis le fil de Tk, donc sans
+        le moindre verrou : c'est un attribut, posé et retiré par `_dire_seul`.
+        """
+        return self._pipeline is not None
+
+    def _agir_echelle(self, geste) -> None:
+        """Le geste de l'échelle, traduit en actes sur la voix.
+
+        **L'échelle ne touche à rien elle-même**, et c'est ce qui permet
+        d'éprouver les onze scénarios du § 6.2 sans carte son. Elle rend un
+        geste ; la traduction est ici, au seul endroit qui connaît à la fois le
+        lecteur et le pipeline.
+        """
+        quoi = getattr(geste, "quoi", ec.RIEN)
+        if quoi == ec.RIEN:
+            return
+        p = self._pipeline
+        if quoi == ec.BAISSER:
+            # LA VOIX BAISSE, ELLE NE S'ARRÊTE PAS. Un mot d'écoute ne coûte
+            # alors rien du tout : ni phrase répétée, ni blanc.
+            self.lecteur.attenuer(self.echelle.baisse)
+        elif quoi == ec.REMONTER:
+            # Elle remonte SANS RIEN RÉPÉTER : on ne l'avait pas tue.
+            self.lecteur.attenuer(1.0)
+        elif quoi == ec.PAUSE:
+            # LA PAUSE SERT À VÉRIFIER (§ 6.2 ter). Les deux gestes, et le
+            # second est celui qu'on oublie : `arreter()` seul coupe le morceau
+            # en cours, puis la boucle de lecture enchaîne sur le suivant.
+            self.lecteur.arreter()
+            if p is not None:
+                p.suspendre()
+        elif quoi == ec.REPRENDRE:
+            # ON REMONTE AVANT DE RELIRE, jamais après : la phrase repartirait
+            # sinon à voix basse, c'est-à-dire inaudible au moment même où l'on
+            # veut qu'elle soit entendue.
+            self.lecteur.attenuer(1.0)
+            self._rejouer(getattr(geste, "motif", ""))
+        elif quoi == ec.SAUTER:
+            self._jeter_la_lecture(
+                f"interruption graduée — {getattr(geste, 'critere', '')}",
+                critere=getattr(geste, "critere", ""))
+
+    def jeter_la_lecture(self, motif: str) -> bool:
+        """Jette ce qui restait à lire. Rend `False` s'il n'y avait rien.
+
+        Publique parce que la transcription s'en sert : un mot d'arrêt dit
+        par-dessus la lecture arrive des secondes après que la durée a décidé,
+        et c'est lui qui tranche alors (§ 6.4 point 1).
+        """
+        return self._jeter_la_lecture(motif)
+
+    def _jeter_la_lecture(self, motif: str, critere: str = "") -> bool:
+        """Le corps du saut — § 6.2 point 3.
+
+        **Sans attendre la fin de la phrase de l'utilisateur**, et sans
+        toucher au drapeau d'interruption : jeter la voix n'est pas interrompre
+        le modèle (point 8). Deux gestes, dans cet ordre : la phrase en cours
+        se coupe net (`arreter`), ce qui RESTE est jeté (`jeter`).
+        """
+        p = self._pipeline
+        if p is None:
+            return False
+        # LE RELEVÉ SE PREND AVANT DE JETER, et c'est la seule fenêtre où il
+        # est juste : le `finally` du pipeline verse la phrase en cours aux
+        # lues, et `en_cours` n'existe plus. Or c'est précisément elle que
+        # l'enveloppe cite avec ses points de suspension.
+        try:
+            lues, en_cours, restantes = p.etat_de_lecture()
+        except Exception:                                     # noqa: BLE001
+            lues, en_cours, restantes = [], "", []
+        self.lecteur.attenuer(1.0)
+        self.lecteur.arreter()
+        p.jeter(motif)
+        # ET L'ÉCOUTE TOLÈRE UN SILENCE D'AMORÇAGE. Qui vient de couper a
+        # interrompu pour DIRE quelque chose, et il lui faut un instant pour le
+        # formuler — sans quoi ce temps-là ferme le segment et coupe sa
+        # demande en deux.
+        try:
+            self.ecouteur.apres_coupure()
+        except Exception as e:                                # noqa: BLE001
+            self.journal.debug("\U0001f3a7 apres coupure : %s", e)
+        self._prevenir(ec.Interrompue(
+            critere=critere, motif=motif, lues=list(lues), en_cours=en_cours,
+            restantes=list(restantes), cumul_ms=self.echelle.cumul,
+            coupures=self.echelle.coupures))
+        return True
+
+    def suspendre_la_lecture(self) -> bool:
+        """La voix RESTE tue — la classe « attente » du § 6.4 point 1."""
+        p = self._pipeline
+        if p is None:
+            return False
+        self.lecteur.arreter()
+        p.suspendre()
+        return True
+
+    def reprendre_la_lecture(self) -> bool:
+        """La voix repart à la phrase qu'elle venait de dire."""
+        if self._pipeline is None:
+            return False
+        self.lecteur.attenuer(1.0)
+        self._rejouer("on reprend")
+        return True
+
+    def _prevenir(self, interrompue) -> None:
+        """Prévient l'application. **Ne lève jamais, et ne bloque pas.**
+
+        Un afficheur qui casse ne doit pas coûter la voix : on est sur le fil
+        audio, et une exception qui remonte d'ici tuerait la capture.
+        """
+        try:
+            self._sur_interruption(interrompue)
+        except Exception as e:                                # noqa: BLE001
+            self.journal.warning("\U0001f39a interruption non rapportee : %s", e)
 
     def _droit_de_couper_de(self, fenetre,
                             pendant_tts: bool = False) -> Optional[bool]:
@@ -1436,12 +1600,25 @@ class Chaine:
         rouvre le tour.
         """
         self.bargein.ouvrir_tour()
+        if self.graduee:
+            # **COCHÉE, LA LECTURE NE REPART PAS D'ICI.** C'est l'échelle qui
+            # décide quand reprendre, et elle a un cas que ce filet-ci casse :
+            # « attends » met la voix en pause ET LA Y LAISSE (§ 6.4 point 1).
+            # Or `_livrer` passe par ici juste avant que la phrase arrive à la
+            # fenêtre — la lecture repartirait donc pour être retue aussitôt
+            # après, c'est-à-dire un mot prononcé par-dessus quelqu'un qui
+            # vient de demander le silence.
+            #
+            # Le filet n'est pas perdu pour autant : `Pipeline`
+            # `_attendre_la_reprise` borne la pause à `segment_max_ms`, et une
+            # pause que personne ne lève coûte un blanc, pas la séance.
+            return
         p = self._pipeline
         if p is not None and p.suspendu:
             self.journal.debug("🔊 le tour repart — la lecture aussi")
             p.reprendre()
 
-    def _rejouer(self) -> None:
+    def _rejouer(self, motif: str = "") -> None:
         """Reprend la phrase interrompue DEPUIS SON DÉBUT.
 
         Reprendre au milieu d'un mot donnerait l'air d'avoir bafouillé, et
@@ -1459,8 +1636,14 @@ class Chaine:
             # précisément pour éviter.
             p.reprendre()
             if demande:
-                self.journal.info("🔊 fausse alerte — on reprend la phrase "
-                                  "depuis son début")
+                # LE MOTIF VIENT DE L'APPELANT depuis l'échelle : « fausse
+                # alerte » et « fin de la parole » mènent au même geste, et
+                # l'un dit « personne n'avait parlé », l'autre « il a fini de
+                # parler ». Les confondre au journal rendrait le réglage des
+                # seuils illisible.
+                self.journal.info("🔊 %s — on reprend la phrase depuis "
+                                  "son début",
+                                  motif or "fausse alerte")
         except Exception as e:                                # noqa: BLE001
             self.journal.debug("🔊 reprise : %s", e)
 
@@ -2649,6 +2832,18 @@ class Chaine:
                             # à quelqu'un qui ne vous entend pas.
                             journal=self.journal)
         self._pipeline = pipeline
+        # UNE LECTURE NEUVE PART D'UNE ÉCHELLE NEUVE (§ 6.2 point 4) : cumul
+        # et compte appartiennent à la lecture, pas au tour. Une réponse qu'on
+        # a laissée finir ne lègue pas ses trois « mm » à la suivante.
+        self.echelle.ouvrir_lecture()
+        # ET À PLEIN VOLUME. Une baisse laissée derrière elle par
+        # l'interruption d'avant rendrait la lecture suivante inaudible, sans
+        # qu'une ligne du journal le dise — on chercherait la panne dans la
+        # synthèse, c'est-à-dire partout sauf à l'endroit qui a baissé le son.
+        try:
+            self.lecteur.attenuer(1.0)
+        except Exception as e:                                # noqa: BLE001
+            self.journal.debug("🔊 niveau non remis à plein : %s", e)
         # ON ÉCOUTE PENDANT QU'ON PARLE, dès qu'on ne se connaît pas encore
         # SOUS CETTE VOIX-LÀ. C'était réservé à la phrase d'accueil ; or
         # l'empreinte dépend du moteur ET de la voix choisie, et basculer de
@@ -2679,6 +2874,15 @@ class Chaine:
             self._pipeline = None
             if retirer is not None:
                 retirer()
+            # LA LECTURE EST FINIE, quelle qu'en soit la cause — menée au
+            # bout, jetée, ou coupée. C'est le moment où une parole GARDÉE par
+            # l'échelle part enfin (§ 6.2 point 6), et personne d'autre ne le
+            # sait : le tour, lui, peut être fini depuis une minute.
+            try:
+                self._sur_fin_de_lecture()
+            except Exception as e:                            # noqa: BLE001
+                self.journal.warning("🔊 fin de lecture non "
+                                     "rapportee : %s", e)
         if apprendre:
             # Rien capté — casque, micro coupé, pièce sourde — n'est pas un
             # échec : sans écho entendu, il n'y a rien à filtrer.
