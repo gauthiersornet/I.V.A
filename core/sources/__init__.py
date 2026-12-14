@@ -25,8 +25,10 @@ from core.sources.ecran import (LARGEUR_MAX, Capture, Moniteur, capturer,
                                 moniteurs, numeros_voulus)
 from core.sources.file import (DUREE_MAX_S, TOURS_MAX, Article,
                                FileEmbarquement, apercu_de)
-from core.sources.presse import PERIODE_S, Presse, Veilleur
+from core.sources.presse import (FENETRE_DOUBLE_S, MEMOIRE_BATTEMENTS,
+                                 PERIODE_S, Battement, Presse, Veilleur)
 
-__all__ = ["Article", "Capture", "FileEmbarquement", "Moniteur", "Presse",
-           "Veilleur", "apercu_de", "capturer", "moniteurs", "numeros_voulus",
-           "LARGEUR_MAX", "DUREE_MAX_S", "TOURS_MAX", "PERIODE_S"]
+__all__ = ["Article", "Battement", "Capture", "FileEmbarquement", "Moniteur",
+           "Presse", "Veilleur", "apercu_de", "capturer", "moniteurs",
+           "numeros_voulus", "LARGEUR_MAX", "DUREE_MAX_S", "TOURS_MAX",
+           "PERIODE_S", "MEMOIRE_BATTEMENTS", "FENETRE_DOUBLE_S"]

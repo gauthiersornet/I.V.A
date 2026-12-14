@@ -11,7 +11,7 @@
 # ============================================================================
 """LES LOTS — ne relancer que ce qu'on est susceptible d'avoir cassé.
 
-Vingt-six bancs, plusieurs minutes pour le tour complet : à ce prix-là on ne
+Quarante-six bancs, plusieurs minutes pour le tour complet : à ce prix-là on ne
 les relance pas à chaque retouche, et l'on finit par ne plus les relancer du
 tout. Les lots servent à ça — un domaine, les bancs qui le couvrent, et rien
 d'autre.
@@ -91,6 +91,10 @@ LOTS: dict[str, tuple[str, tuple[str, ...]]] = {
         "porte, sas, feutre, accords, validation — ce qui refuse",
         ("etape2_porte", "etape2_sas", "etape2_questions", "etape2_validation",
          "etape10_feutre", "etape11_accords",
+         # UNE ACTION, UNE QUESTION. Le compte des questions réellement posées
+         # se joue sur la jointure porte/sas : qui touche à l'une des deux la
+         # casse chez l'autre.
+         "etape24_question_unique", "etape34_mesure_des_doubles",
          # FRONTIÈRE. Les outils d'image et de fichier passent par le sas.
          "etape12_image_fichier"),
     ),
@@ -104,6 +108,9 @@ LOTS: dict[str, tuple[str, tuple[str, ...]]] = {
     "outils": (
         "MCP/poste, sources de l'utilisateur, image et fichier",
         ("etape7_poste", "etape8_sources", "etape12_image_fichier",
+         # LA MESURE DES DOUBLES VIT DANS LE VEILLEUR : elle part avec les
+         # sources de l'utilisateur, pas toute seule.
+         "etape34_mesure_des_doubles",
          # FRONTIÈRE. Les trois mods partagent le contrat `ServiceMCP` et la
          # normalisation du catalogue : casser l'un des deux nouveaux se voit
          # chez le premier, et réciproquement.
