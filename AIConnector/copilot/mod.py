@@ -1281,9 +1281,55 @@ class Mod(ct.ConnecteurIA):
             return False, f"le collage a échoué : {e}"
 
     def interrompre_tour(self) -> None:
+        """Arrêter la génération. **NE BLOQUE PAS. Jamais.**
+
+        C'est un contrat de fil, pas une préférence (REPRISE § 4.4).
+        `_reprise_de_parole` tourne sur le FIL TK et l'envoi anticipé l'appelle
+        à CHAQUE reprise de parole — plusieurs fois par phrase. Or l'arrêt de
+        Copilot n'est pas un `interrupt()` : c'est un clic sur un bouton qui
+        n'existe pas encore, donc jusqu'à huit secondes de page. Les attendre
+        ici figerait l'interface, donc la pompe des questions, donc la porte :
+        un interblocage, et non une lenteur.
+
+        Deux gestes, et c'est leur ORDRE qui compte :
+
+          ① le drapeau de coupe, TOUT DE SUITE. Il ne coûte rien, et c'est LUI
+             qui fait sortir la boucle de lecture — l'arrêt de la page ne fait
+             qu'épargner les jetons de sortie ;
+          ② le clic, sur un fil à lui, dont le verdict part au journal.
+
+        **Et l'on ne martèle pas la console.** Trois reprises dans la même
+        phrase, c'est trois demandes d'arrêt ; tant qu'un arrêt est en route,
+        la suivante ne relance rien — le bouton est déjà en train d'être
+        cliqué, et trois salves sur la même page ne l'arrêteraient pas mieux.
+        """
         self._coupe.set()
-        if self.console is not None:
-            self.console.interrompre()
+        console = self.console
+        if console is None:
+            return
+        fil = getattr(self, "_fil_arret", None)
+        if fil is not None and fil.is_alive():
+            logger.debug("⏹ un arrêt est déjà en route — on n'en relance pas")
+            return
+        self._fil_arret = threading.Thread(
+            target=self._arreter_la_console, args=(console,),
+            name="copilot-arret", daemon=True)
+        self._fil_arret.start()
+
+    def _arreter_la_console(self, console) -> None:
+        """Le clic, sur son propre fil. Ne lève jamais : un arrêt qui tombe ne
+        doit pas emporter le fil avec lui, et le tour est DÉJÀ coupé par le
+        drapeau."""
+        try:
+            verdict = console.interrompre()
+        except Exception as e:                                # noqa: BLE001
+            logger.warning("⏹ l'arrêt de la console a levé : %s", e)
+            return
+        # LE VERDICT SE DIT, MÊME QUAND IL EST BON. C'est le seul endroit d'où
+        # l'on saura, après coup, si la vraie console rend « persiste » neuf
+        # fois sur dix — auquel cas la capacité `envoi_anticipe` est à retirer
+        # du manifeste, et pas à expliquer.
+        logger.info("⏹ arrêt de la génération : %s", verdict)
 
     def rejouable_a_vide(self) -> bool:
         """Peut-on rejouer le tour qui vient de rendre vide ? — § 5, idée ①.

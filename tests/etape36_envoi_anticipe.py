@@ -327,18 +327,26 @@ for _nom, _p in sorted(_MANIFESTES.items()):
 egal("Claude déclare savoir recevoir un envoi anticipé — `interrupt()` natif, "
      "et les messages restent dans la session",
      _cap.get("claude"), True)
-egal("Copilot ne le déclare PAS : rien n'a été éprouvé sur la vraie console "
-     "(§ 8.2), et une capacité qu'on déclare sans l'avoir vue est un mensonge "
-     "de plus dans une grille de réglages",
-     _cap.get("copilot"), False)
+# COPILOT LA DÉCLARE DEPUIS LE 2026-12-16 — § 10.8. Son arrêt n'est pas un
+# `interrupt()` : il attend son bouton, clique, et CONFIRME que la génération a
+# cessé ; et `interrompre_tour` rend la main tout de suite, sans quoi le fil Tk
+# gèlerait à chaque reprise de parole. Quatorze critères dans `etape6_copilot`.
+egal("Copilot déclare la capacité : son arrêt attend le bouton, clique et "
+     "confirme (§ 10.8)", _cap.get("copilot"), True)
+# ET IL FAUT UN CERVEAU QUI NE LA DÉCLARE PAS, sinon le grisage ne s'éprouve
+# plus nulle part. C'est `local`, et ce n'est pas un choix de banc : il n'a
+# aucun moyen d'arrêter une génération en cours.
+egal("le cerveau local ne la déclare PAS — une capacité qu'on déclare sans "
+     "l'avoir est un mensonge de plus dans une grille de réglages",
+     _cap.get("local"), False)
 
 # -- B-2. Sans la capacité, la case est grisée AVEC SON MOTIF ---------------
 cas("le corps sait dire pourquoi la case est grisée",
     hasattr(an, "motif_sans_capacite"))
 if hasattr(an, "motif_sans_capacite"):
-    _m = an.motif_sans_capacite("copilot")
+    _m = an.motif_sans_capacite("local")
     cas("… et le motif nomme le cerveau plutôt que la capacité",
-        "copilot" in _m.lower(), detail=_m)
+        "local" in _m.lower(), detail=_m)
     egal("… avec la capacité, il n'y a rien à dire",
          an.motif_sans_capacite("claude", capable=True), "")
 
@@ -364,13 +372,13 @@ def _panneau(cerveau):
     return next((x for x in p.champs() if x.cle == _CASE), None)
 
 
-_sans = _panneau("copilot")
+_sans = _panneau("local")
 _avec = _panneau("claude")
 if cas("la case se trouve dans l'écran des réglages",
        _sans is not None and _avec is not None):
     cas("cerveau SANS la capacité : la case est grisée", _sans.grise)
     cas("… et son motif est posé sur elle, pas seulement disponible quelque "
-        "part", "copilot" in (_sans.motif_grise or "").lower(),
+        "part", "local" in (_sans.motif_grise or "").lower(),
         detail=_sans.motif_grise)
     cas("… le motif se lit SOUS la case, dans son aide — une case grisée sans "
         "motif est un bouton qui ne répond pas",

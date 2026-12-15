@@ -16,6 +16,9 @@
     "win32"
   ],
   "droits": [],
+  "capacites": {
+    "envoi_anticipe": true
+  },
   "config": [
     {
       "cle": "compte",

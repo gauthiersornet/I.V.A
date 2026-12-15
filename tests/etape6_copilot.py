@@ -2068,13 +2068,17 @@ cas("on ne confond pas avec « Arrêter la dictée » : un micro ouvert n'est pa
     not any('aria-label*="Arrêter"' in s for s in cs.ARRET))
 
 _src_encours = _inspect.getsource(cs.Console.en_cours)
-_src_interr = _inspect.getsource(cs.Console.interrompre)
+_src_interr = (_inspect.getsource(cs.Console.interrompre)
+               + _inspect.getsource(cs._arreter))
 cas("`en_cours` exige le bouton VISIBLE — présent mais masqué ferait tenir "
     "chaque tour jusqu'aux trois minutes",
     "_premier_visible" in _src_encours and "ARRET" in _src_encours)
-cas("… et `interrompre` emploie la MÊME table : deux listes pour un seul "
+cas("… et le geste d'arrêt emploie la MÊME table : deux listes pour un seul "
     "bouton, c'est l'occasion d'en réparer une et d'oublier l'autre",
     "_premier_visible" in _src_interr and "ARRET" in _src_interr)
+# Et il est repris plus bas SUR LE COMPORTEMENT — « le clic a bien porté sur un
+# sélecteur de la table d'arrêt » —, ce qui vaut mieux qu'un nom lu dans la
+# source : celui-là verdirait sur un appel mort.
 
 # LE CRITÈRE QUI LISAIT `outils/inspecter_copilot.py` A ÉTÉ RETIRÉ AVEC LUI.
 #
@@ -3070,6 +3074,188 @@ cas("… la bulle offre « Relancer » ou « Plus tard », et relance SANS repos
 cas("… et la liste apprise se dit avec le rappel du 💾",
     "enregistre (💾)" in _src_fen_y.split("def _options_apprises(")[1][:900])
 Console.assistants_page = []
+
+# ============================================================================
+print()
+print("— L'ARRÊT POUR L'ENVOI ANTICIPÉ : attendre, confirmer, ne pas geler —")
+# ============================================================================
+# `docs/briefing_envoi_speculatif.md` § 8.2. Copilot n'a pas d'`interrupt()`
+# natif : son arrêt est un CLIC sur un bouton qui n'existe pas encore au moment
+# où la parole reprend. Trois garanties, et aucune n'est facultative.
+
+
+import threading as _fils                                      # noqa: E402
+
+
+class PageArret:
+    """Une console de papier dont on PILOTE l'apparition du bouton d'arrêt.
+
+    `etats` est la suite des réponses de `JS_BOUTON_ENVOI`, une par sondage :
+    c'est ainsi qu'on rejoue un bouton qui tarde, puis une génération qui
+    s'arrête — ou qui s'obstine.
+    """
+
+    def __init__(self, etats):
+        self.etats = list(etats)
+        self.dernier = "absent"
+        self.sondages = 0
+        self.clics = []
+        self.url = "https://m365.cloud.microsoft/chat/"
+
+    def evaluate(self, js, arg=None):
+        if js is cs.JS_BOUTON_ENVOI:
+            self.sondages += 1
+            # UNE PAGE NE CHANGE PAS D'ÉTAT TOUTE SEULE. La suite épuisée, on
+            # REDIT le dernier état : inventer « absent » au bout de la liste
+            # ferait passer pour un arrêt réussi une génération qui s'obstine,
+            # et c'est précisément le cas qu'on veut pouvoir éprouver.
+            if self.etats:
+                self.dernier = self.etats.pop(0)
+            return self.dernier
+        return "(page de papier)"
+
+    def wait_for_timeout(self, ms):
+        pass
+
+    def locator(self, sel):
+        page = self
+
+        class Loc:
+            @property
+            def first(self):
+                return self
+
+            def count(self):
+                return 1
+
+            def is_visible(self):
+                return sel in cs.ARRET
+
+            def click(self, timeout=None):
+                page.clics.append(sel)
+        return Loc()
+
+
+def arreter(etats, *, parait_s=0.3, cesse_s=0.3):
+    """Le VRAI `interrompre`, sur une page fausse. Aucun Edge, aucun fil.
+
+    Les budgets sont RACCOURCIS, et c'est pour cela qu'ils sont des arguments :
+    la page de papier ne dort pas, donc les trois et cinq secondes du produit
+    se paieraient ici en temps réel, à tourner pour rien.
+    """
+    c = cs.Console.__new__(cs.Console)
+    page = PageArret(etats)
+    c.sur = lambda geste, delai=None: geste(page)
+    return c.interrompre(parait_s=parait_s, cesse_s=cesse_s), page
+
+
+# -- 1. Le bouton n'est pas encore là quand la parole reprend ----------------
+# LE CAS NORMAL, pas le cas rare : une reprise à 1,5 s tombe avant que la
+# console ait montré son bouton. Cliquer dans le vide ne coupe rien, et la
+# réponse continue de s'écrire — c'est-à-dire deux réponses qui se répondent.
+_verdict, _page = arreter(["absent", "absent", "génère", "actif"])
+egal("le bouton qui tarde est ATTENDU, puis cliqué — pas cliqué dans le vide",
+     _verdict, cs.ARRETE)
+cas("… le clic a bien porté sur un sélecteur de la table d'arrêt",
+    _page.clics and _page.clics[0] in cs.ARRET, detail=str(_page.clics))
+cas("… et il a fallu plusieurs sondages pour le voir paraître",
+    _page.sondages >= 3, detail=f"{_page.sondages} sondage(s)")
+
+# -- 2. L'arrêt se CONFIRME avant qu'on pose quoi que ce soit ----------------
+# Garde 8.1.1. Poster la suite dans une génération encore en cours, c'est
+# exactement le mélange que tout ce chantier existe pour empêcher.
+_verdict, _page = arreter(["génère"])
+egal("une génération qui ne cesse PAS après le clic est dite telle — on ne "
+     "prétend pas avoir arrêté ce qui tourne encore", _verdict, cs.PERSISTE)
+_verdict, _page = arreter(["génère", "absent"])
+egal("… et quand elle cesse, l'arrêt est CONFIRMÉ sur la page",
+     _verdict, cs.ARRETE)
+
+# -- 3. Rien à arrêter -------------------------------------------------------
+_verdict, _page = arreter(["actif"])
+egal("aucune génération en cours : on le dit, et on ne clique sur RIEN",
+     _verdict, cs.SANS_BOUTON)
+egal("… aucun clic n'est parti", _page.clics, [])
+
+
+class PageAveugle(PageArret):
+    def evaluate(self, js, arg=None):
+        raise RuntimeError("la page ne répond plus")
+
+
+_c = cs.Console.__new__(cs.Console)
+_c.sur = lambda geste, delai=None: geste(PageAveugle([]))
+egal("une page illisible ne lève pas : l'arrêt rend son verdict et la session "
+     "continue", _c.interrompre(), cs.ILLISIBLE)
+
+_c = cs.Console.__new__(cs.Console)
+
+
+def _tombe(geste, delai=None):
+    raise TimeoutError("la console n'a pas répondu")
+
+
+_c.sur = _tombe
+egal("… une console qui ne répond plus non plus", _c.interrompre(), cs.ILLISIBLE)
+
+# -- 4. ET SURTOUT : `interrompre_tour` NE BLOQUE PAS -------------------------
+# C'EST LA GARANTIE QUI COMMANDE TOUTES LES AUTRES, et c'est un contrat de fil
+# (REPRISE § 4.4). `_reprise_de_parole` tourne sur le FIL TK, et l'envoi
+# anticipé l'appelle à chaque reprise de parole — plusieurs fois par phrase.
+# Chez Claude, `interrompre_tour` rend la main tout de suite. Si celui de
+# Copilot attend son bouton sur ce fil-là, l'interface gèle, donc la pompe des
+# questions, donc la porte : l'interblocage, et pas une lenteur.
+class ConsoleLente:
+    def __init__(self):
+        self.appels = 0
+
+    def interrompre(self):
+        self.appels += 1
+        _tps.sleep(1.5)                 # le bouton qui tarde, en vrai
+        return cs.ARRETE
+
+
+_m = _modcop.Mod.__new__(_modcop.Mod)
+_m._coupe = _fils.Event()
+_m.console = ConsoleLente()
+_m.journal = logging.getLogger("banc.copilot.arret")
+_m.journal.handlers[:] = []
+_m.journal.propagate = False
+_t0 = _tps.monotonic()
+_m.interrompre_tour()
+_ecoule = _tps.monotonic() - _t0
+cas("`interrompre_tour` rend la main IMMÉDIATEMENT, même quand le clic prend "
+    "une seconde et demie — sinon le fil Tk gèle à chaque reprise de parole",
+    _ecoule < 0.3, detail=f"{_ecoule*1000:.0f} ms")
+cas("… et le drapeau de coupe, lui, est posé TOUT DE SUITE : c'est lui qui "
+    "fait sortir la boucle de lecture, et il ne coûte rien",
+    _m._coupe.is_set())
+_fin = _tps.monotonic() + 5.0
+while _m.console.appels == 0 and _tps.monotonic() < _fin:
+    _tps.sleep(0.02)
+egal("… le clic est bien parti, sur un autre fil", _m.console.appels, 1)
+
+# On ne martèle pas la page : trois reprises dans la même phrase, c'est trois
+# demandes d'arrêt, mais la console n'a pas à recevoir trois salves de clics
+# pendant qu'un arrêt est déjà en route.
+_m2 = _modcop.Mod.__new__(_modcop.Mod)
+_m2._coupe = _fils.Event()
+_m2.console = ConsoleLente()
+_m2.journal = _m.journal
+for _ in range(3):
+    _m2.interrompre_tour()
+_tps.sleep(0.1)
+cas("trois demandes d'arrêt rapprochées ne font pas trois salves de clics sur "
+    "la console", _m2.console.appels <= 1,
+    detail=f"{_m2.console.appels} appel(s)")
+
+# -- 5. La capacité est déclarée au manifeste --------------------------------
+_mani = json.loads((RACINE / "AIConnector" / "copilot"
+                     / "manifeste.json").read_text(encoding="utf-8"))
+cas("Copilot déclare `envoi_anticipe` — il sait attendre son bouton, cliquer "
+    "et confirmer l'arrêt",
+    bool((_mani.get("capacites") or {}).get("envoi_anticipe")),
+    detail=str(_mani.get("capacites")))
 
 # ============================================================================
 print()

@@ -391,6 +391,37 @@ ARRET = ('button:has(.fai-SendButton__stopIcon)',
          'button[aria-label*="Stop responding" i]',
          'button[title*="génération" i]',
          '[data-testid*="stop" i]')
+# ----------------------------------------------------------------------------
+# L'ARRÊT, ET SES QUATRE VERDICTS — § 8.2 de `briefing_envoi_speculatif.md`
+# ----------------------------------------------------------------------------
+# Claude a un `interrupt()` natif : on le lance, et c'est fini. Ici l'arrêt est
+# un CLIC sur un bouton de page web, avec deux incertitudes que le § 4.3 ne
+# disait pas et que l'envoi anticipé rend décisives :
+#
+#   • **le bouton n'existe pas encore** quand la parole reprend. Une reprise à
+#     1,5 s tombe souvent avant son apparition, et cliquer dans le vide ne
+#     coupe rien — la réponse continue de s'écrire, et deux réponses finissent
+#     par se répondre l'une à l'autre ;
+#   • **le clic ne prouve pas l'arrêt.** Tant que `JS_BOUTON_ENVOI` rend
+#     « génère », la console écrit encore. Poser la suite là, c'est le mélange
+#     que tout ce chantier existe pour empêcher (garde 8.1.1).
+#
+# D'où un arrêt qui ATTEND, CLIQUE, puis CONFIRME — et qui dit lequel des
+# quatre cas il a rencontré, parce qu'un geste sans effet doit s'annoncer comme
+# tel, sinon on le refait.
+ARRETE = "arrêté"            # le bouton a été cliqué, et la génération a cessé
+SANS_BOUTON = "sans_bouton"  # aucune génération en cours : rien à arrêter
+PERSISTE = "persiste"        # cliqué, et la console écrit encore
+ILLISIBLE = "illisible"      # la page ne répond plus : on ne sait pas
+
+# Ce qu'on laisse au bouton d'arrêt pour PARAÎTRE. Il suit l'apparition de la
+# réponse, pas la frappe : à l'inverse de `BOUTON_DELAI_S`, cette attente-là se
+# paie dans le cas NORMAL, et c'est pour cela qu'elle est courte. Au-delà, il
+# n'y a probablement rien à arrêter.
+ARRET_PARAIT_S = 3.0
+# Et ce qu'on laisse à la génération pour CESSER après le clic.
+ARRET_CESSE_S = 5.0
+
 TEMPORAIRE = ("Conversation temporaire", "Temporary chat", "Chat temporaire")
 FICHIER = 'input[type="file"]'
 # CE QU'ON COMPTE, C'EST LE BOUTON DE SUPPRESSION — et c'est délibéré depuis
@@ -1773,21 +1804,33 @@ class Console:
             return [n for n in noms if n]
         return self.sur(geste)
 
-    def interrompre(self) -> None:
-        """Le MÊME bouton que `en_cours()`, par la MÊME table.
+    def interrompre(self, *, parait_s: float = ARRET_PARAIT_S,
+                    cesse_s: float = ARRET_CESSE_S) -> str:
+        """Attendre le bouton, cliquer, CONFIRMER. Rend l'un des quatre verdicts.
 
-        Deux listes de libellés pour un seul bouton, c'est une occasion d'en
-        réparer une et d'oublier l'autre — et l'on aurait alors un « Arrêter »
-        d'interface qui ne coupe rien, sans que rien ne le dise.
+        Le MÊME bouton que `en_cours()`, par la MÊME table : deux listes de
+        libellés pour un seul bouton, c'est une occasion d'en réparer une et
+        d'oublier l'autre — et l'on aurait alors un « Arrêter » d'interface qui
+        ne coupe rien, sans que rien ne le dise.
+
+        **PEUT BLOQUER PLUSIEURS SECONDES, et c'est assumé** : l'appelant est
+        `Mod.interrompre_tour`, qui le lance sur un fil à lui. Ne jamais
+        l'appeler depuis le fil d'interface (REPRISE § 4.4).
+
+        Ne lève jamais. Une page qui ne répond plus rend `ILLISIBLE` : on ne
+        prétend ni avoir arrêté, ni qu'il n'y avait rien à arrêter.
         """
         def geste(page):
-            sel = _premier_visible(page, ARRET)
-            if sel:
-                page.locator(sel).first.click(timeout=2000)
+            return _arreter(page, parait_s, cesse_s)
         try:
-            self.sur(geste, delai=5.0)
-        except Exception:                                     # noqa: BLE001
-            pass
+            return str(self.sur(geste, delai=parait_s + cesse_s + 10.0))
+        except Exception as e:                                # noqa: BLE001
+            # `getattr` ET PAS `self.journal` : cette méthode promet de ne
+            # jamais lever, et une console montée sans son constructeur — ce
+            # que font les bancs — n'a pas de journal. Lever ICI, dans la
+            # branche qui rattrape les pannes, serait le comble.
+            getattr(self, "journal", logger).debug("⏹ arrêt : %s", e)
+            return ILLISIBLE
 
 
 def _etat(el) -> Optional[bool]:
@@ -2024,6 +2067,56 @@ def _attendre_le_bouton(page) -> str:
             return etat
         page.wait_for_timeout(50)
     return etat
+
+
+def _arreter(page, parait_s: float, cesse_s: float) -> str:
+    """Le geste d'arrêt, SUR LA PAGE. Trois temps, dans cet ordre.
+
+    `JS_BOUTON_ENVOI` rend « génère » exactement tant que le bouton d'arrêt est
+    visible : c'est donc le MÊME signal qui sert à l'attendre et à confirmer sa
+    disparition. Un seul relevé, lu deux fois, plutôt que deux sondes qui
+    pourraient diverger.
+    """
+    # ① ATTENDRE QU'IL Y AIT QUELQUE CHOSE À ARRÊTER.
+    fin = time.time() + max(0.0, parait_s)
+    vu = "absent"
+    while True:
+        try:
+            vu = page.evaluate(JS_BOUTON_ENVOI, list(ARRET))
+        except Exception:                                     # noqa: BLE001
+            return ILLISIBLE
+        if vu == "génère":
+            break
+        if time.time() >= fin:
+            # Ni bouton, ni génération : soit elle n'a pas commencé, soit elle
+            # est déjà finie. Dans les deux cas on ne clique sur RIEN — un
+            # ordre d'arrêt dans une page qui n'attend plus rien se voit à
+            # l'écran (§ `interrompre_la_generation`).
+            return SANS_BOUTON
+        page.wait_for_timeout(100)
+
+    # ② CLIQUER.
+    sel = _premier_visible(page, ARRET)
+    if not sel:
+        # Le relevé disait « génère » et le sélecteur ne se trouve plus : la
+        # génération s'est terminée entre les deux. Rien à faire, et rien à
+        # reprocher.
+        return SANS_BOUTON
+    try:
+        page.locator(sel).first.click(timeout=2000)
+    except Exception:                                         # noqa: BLE001
+        return PERSISTE
+
+    # ③ CONFIRMER — c'est la garde 8.1.1, et c'est elle qui autorise la suite.
+    fin = time.time() + max(0.0, cesse_s)
+    while time.time() < fin:
+        page.wait_for_timeout(100)
+        try:
+            if page.evaluate(JS_BOUTON_ENVOI, list(ARRET)) != "génère":
+                return ARRETE
+        except Exception:                                     # noqa: BLE001
+            return ILLISIBLE
+    return PERSISTE
 
 
 def _norme(texte: str) -> str:

@@ -701,3 +701,51 @@ vif : il se change en séance, et 1500 est le prochain à essayer.
 **Réserve honnête** : un seul enregistrement, une seule voix, un seul débit. Le
 creux 288/544 peut être propre à cet extrait — c'est le premier réglage à
 reprendre si des morceaux partent coupés au milieu d'un mot.
+
+### 10.8 Copilot : la capacité est déclarée (révise le § 10.2)
+
+Le § 10.2 disait « rien n'est codé pour lui ». Ce n'est plus vrai : Gauthier a
+demandé à éprouver la réactivité sur Copilot avant de relivrer au CHU.
+
+**Ce qui existait déjà** : `Mod.interrompre_tour()` posait le drapeau de coupe
+et cliquait le bouton d'arrêt par la même table `ARRET` qu'`en_cours()`. Le
+mécanisme était là.
+
+**L'obstacle n'était pas celui qu'annonçait le § 8.2.** Ce n'était pas
+« attendre le bouton » : c'était un **contrat de fil**.
+`Fenetre._reprise_de_parole` tourne sur le fil Tk, et l'envoi anticipé l'appelle
+à chaque reprise de parole — plusieurs fois par phrase. Chez Claude,
+`interrompre_tour()` rend la main tout de suite (`interrupt()` lancé sur la
+boucle). Chez Copilot il appelait `console.interrompre()`, donc `sur(geste,
+delai=5.0)` : jusqu'à cinq secondes de blocage sur le fil d'interface. Avec le
+⏹ cela passait — un geste délibéré, une fois. Avec l'envoi anticipé, c'est la
+pompe des questions qui gèle, donc la porte : un interblocage, pas une lenteur.
+
+**Trois corrections :**
+
+1. `interrompre_tour()` **ne bloque plus**. Le drapeau de coupe est posé tout
+   de suite — c'est lui qui fait sortir la boucle de lecture, l'arrêt de la
+   page ne fait qu'épargner les jetons de sortie — et le clic part sur un fil à
+   lui. Trois reprises dans la même phrase ne font pas trois salves de clics :
+   tant qu'un arrêt est en route, la demande suivante ne relance rien.
+2. `console.interrompre()` **attend, clique, puis CONFIRME**, et rend l'un de
+   quatre verdicts : `arrêté`, `sans_bouton`, `persiste`, `illisible`.
+   `JS_BOUTON_ENVOI` rend « génère » exactement tant que le bouton d'arrêt est
+   visible : c'est le même signal qui sert à l'attendre (§ 8.2 point 1) et à
+   confirmer sa disparition (garde 8.1.1). Budgets : 3 s pour paraître, 5 s
+   pour cesser.
+3. `AIConnector/copilot/manifeste.json` déclare `envoi_anticipe`. La case n'est
+   donc plus grisée sous Copilot — elle l'est encore sous `local`.
+
+**Quatorze critères** dans `etape6_copilot`, sur une page de papier dont on
+pilote l'apparition du bouton. Le plus important est celui du fil :
+`interrompre_tour` doit rendre la main en moins de 300 ms alors que le clic en
+prend 1500.
+
+**CE QUI RESTE À ÉPROUVER SUR LA VRAIE CONSOLE, et c'est tout le sujet.** Rien
+de ce qui précède n'a vu la page de Microsoft. Le verdict de chaque arrêt part
+au journal (`⏹ arrêt de la génération : …`) : **c'est la ligne à lire après la
+séance d'essai.** Si elle dit `persiste` neuf fois sur dix, la capacité est à
+retirer du manifeste — pas à expliquer. Si elle dit `sans_bouton` en
+permanence, c'est que le bouton paraît plus tard que 3 s et qu'il faut relever
+son délai réel. Les points 3 à 7 du § 10.2 valent toujours.
