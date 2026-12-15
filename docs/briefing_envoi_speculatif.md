@@ -451,3 +451,253 @@ Lu dans `core/voix/micro.py` :
    `decode_mode` pour de bon et faire décoder **par plage** — c'est le sujet de
    `docs/echo_dans_le_decodage.md`, qui attend M1/M2 en séance réelle. Ce n'est
    pas un prérequis de l'étape 3 : c'en est une optimisation.
+
+---
+
+## 9. Ce que la première séance mesurée a changé (2026-12-15)
+
+*Six tours relevés dans `workspace/journal/session-20261215-*.jsonl`, cerveau
+Claude, effort `high`. Arbitrage oral de Gauthier le même jour.*
+
+### 9.1 Les chiffres
+
+| Intervalle | Mesuré | Responsable |
+|---|---|---|
+| fin de parole → confirmation | **8,5 à 9,6 s** sur cinq tours, 13,1 s sur le sixième | la capture |
+| confirmation → envoi | 0,02 à 0,06 s | l'application |
+| envoi → premier jeton | 0,5 à 2,5 s | le modèle |
+| premier jeton → premier son | 1,7 à 3,8 s | la synthèse |
+| **fin de parole → premier son** | **11,6 à 17,3 s** | |
+
+- **Whisper n'est pas en cause.** La confirmation tombe à 8 s plus une
+  demi-seconde : c'est `rassemblement_inacheve_ms` (8000) qui s'applique à
+  presque tous les tours. Cinq phrases sur six jugées « inachevées », ce
+  n'est plus un jugement : **à diagnostiquer** (§ 9.4).
+- 18 pauses d'au moins 1 s repérées, 5 reprises seulement.
+
+### 9.2 La décision 2 est révisée : la voix n'attend plus la confirmation
+
+Avec un envoi à 1 s, la réponse serait prête à parler vers 4 à 5 s. Retenue
+jusqu'à une confirmation qui tombe à 9 s, elle ne ferait gagner que le temps
+du modèle. Et l'échelle d'interruption (`briefing_tour_decouple.md` § 6) est
+maintenant codée : une voix partie trop tôt baisse, se met en pause, saute.
+**Parler tôt n'est plus un risque, c'est un geste rattrapable.**
+
+Décision de Gauthier : **la voix part dès que la réponse est prête.** La
+bascule entre « réponse retenue » et « réponse engagée » n'est plus la
+confirmation du rassembleur.
+
+### 9.3 La nouvelle bascule : l'engagement
+
+Deux seuils, tous deux comptés en silence depuis le dernier mot :
+
+- `speculation_ms` (1000) : le morceau part au modèle.
+- `engagement_ms` (*proposition : 2000*) : la réponse est **engagée**. Les
+  outils garés sont relâchés vers la porte, et la voix peut parler dès
+  qu'une phrase est prête.
+
+| L'utilisateur reprend la parole… | Geste |
+|---|---|
+| avant l'engagement | la réponse est interrompue sans trace, la suite part à la pause suivante (§ 4.3, inchangé) |
+| après l'engagement, **avant le premier son** | même geste : personne n'a rien entendu. Mais un outil à effet déjà parti finit, et la suite le dit |
+| **après le premier son** | l'échelle d'interruption de `briefing_tour_decouple.md` § 6 |
+
+Le rassembleur garde son rôle pour l'affichage et le journal de
+conversation : la phrase entière, telle qu'il la livre. Il ne retient plus ni
+la voix ni les outils quand le mode est actif.
+
+Prérequis : le tour découplé (§ 8.3) et les deux gardes du § 8.1.
+
+### 9.4 À diagnostiquer et à mesurer
+
+1. **Quel critère de `_phrase_inachevee` tranche**, tour par tour : la forme,
+   la chute des derniers jetons, le détecteur de fin de tour. À écrire dans
+   la ligne `reactivite`.
+2. **Où partent les 2 s de la synthèse** : l'attente de la première phrase
+   entière, ou Kokoro lui-même. Un instant de plus au chronomètre,
+   `t_premiere_phrase`.
+3. **L'effort du modèle** (point 3 du § 5) : `high` coûte jusqu'à 2,5 s avant
+   le premier jeton. À comparer avec `medium` sur une séance.
+
+
+---
+
+## 10. État au 2026-12-15, après l'envoi anticipé (branche `envoi-anticipe`)
+
+Les deux temps de la directive du 2026-12-15 sont posés : les deux mots dans la
+ligne `reactivite` et `t_premiere_phrase` (temps 1), puis l'envoi anticipé
+complet derrière `envoi_speculatif`, décochée (temps 2). Bancs :
+`tests/etape36_envoi_anticipe.py`, plus la section C-7 d'`etape32`.
+
+### 10.1 La cause des phrases « inachevées » : la prémisse du § 9.1 est fausse
+
+Le § 9.1 lisait « cinq phrases sur six jugées inachevées » dans les six lignes
+`reactivite` du 2026-12-15. **Mesuré critère par critère, ce n'est pas la
+branche à 8 s du rassembleur qui explique ces 8,5 à 9,6 s.**
+
+- **Forme (le `…` de Whisper) — écartée.** Les cinq tours de
+  `workspace/seances/20261215-115401/conversation.md` finissent par `.` ou
+  `?`. `_coller` prend `inachevee` du DERNIER morceau, dont la fin *est* la
+  fin du message livré.
+- **Chute des derniers jetons — ne peut pas tirer du tout sur ce poste.**
+  `chute_fin_de_phrase = 0.5` dans `config.json`, mais `derniere_chute` n'est
+  affectée que dans `_passage_ajuste`, qui ne tourne que si
+  `stt_fenetre_ajustee` est vraie — et elle est décochée. Mesuré sur huit
+  tranches de six secondes d'`enregistrement_16k.wav` passées dans le vrai
+  moteur : `chute = None` à chaque fois, sans même une ligne de débogage.
+  **C'est un réglage inerte, pas un critère qui tranche.** Un avertissement
+  nommant les deux réglages est désormais émis une fois par séance.
+- **Détecteur de fin de tour — n'accuse qu'UN tour sur cinq.** `fin_de_tour`
+  chargé hors ligne, seuil fr = 0,0078 ; p(fini) sur les cinq tours entiers :
+  0,163 · 0,0235 · 0,0601 · 0,278 · 0,000911. Seul le cinquième passe sous le
+  seuil, et il y reste sur des queues de 3, 5, 8, 12 et 20 mots.
+
+**Le temps part donc à la CAPTURE, pas au rassemblement** : `silence_ms`
+(2500) plus jusqu'à trois `eou_patience_ms` (2500) font jusqu'à 10 s de
+silence avant que le segment se ferme. Deux prolongations (7,5 s) plus 1 à 2 s
+de transcription couvrent exactement les 8,5–9,6 s mesurés ; trois (10 s) sont
+exclues pour les cinq tours sous 9,6 s. Et là, `Ecouteur.inachevee` juge une
+transcription PARTIELLE qui s'arrête au milieu d'une phrase — où le `…` de
+Whisper, lui, apparaît vraiment (3 des 8 tranches d'essai).
+
+Le journal d'une séance passée ne permettait pas de distinguer les deux
+mécanismes. C'est précisément ce que les deux mots du temps 1 ajoutent.
+
+### 10.2 Copilot : rien n'est codé, voici ce qu'il faut éprouver
+
+`AIConnector/copilot/manifeste.json` ne déclare **pas** `envoi_anticipe` : la
+case est grisée avec son motif tant que Copilot est le cerveau actif. À
+éprouver sur la vraie console avant de la cocher, en plus du § 8.2 :
+
+1. **Le bouton d'arrêt avant son apparition.** Une reprise à 1,5 s tombe
+   souvent avant que le bouton existe. Mesurer le délai d'apparition, et
+   vérifier qu'on attend le bouton au lieu de presser Entrée.
+2. **La confirmation de l'arrêt** (`JS_BOUTON_ENVOI` ne rend plus `génère`)
+   avant de poser la suite — garde 8.1.1, lue sur la page.
+3. **Le temps « reprise → console de nouveau prête »**, frappe et scrutation
+   comprises. S'il dépasse la seconde de pause, les suites s'empilent dans la
+   file et partent en lot : c'est le comportement voulu.
+4. **Le délai de garde** (5 s) : si la clôture du tour interrompu n'est pas
+   observable sur la console, la file se vide sur le délai et le dit au
+   journal. Vérifier que ce n'est pas le cas NORMAL — sinon il faut un signal
+   de clôture propre à Copilot, pas un délai.
+5. **L'engagement sans jetons.** L'engagement se déclenche au silence, pas au
+   texte. Vérifier qu'une réponse engagée dont la console n'a encore rien
+   rendu ne fait pas parler la voix dans le vide.
+6. **Les outils garés** se réduisent au protocole textuel : vérifier qu'un
+   refus de garage (`_attendre_l_engagement`) se relit bien comme un refus
+   d'outil côté protocole, et pas comme une réponse.
+7. **Deux envois dans la même conversation** : la suite ne doit pas répéter le
+   début, et l'étiquette du § 4.3 doit rester lisible dans l'historique de la
+   console.
+
+### 10.3 Ce qui n'a pas pu être vérifié sans carte son
+
+Tout ce qui précède est éprouvé sur la trame, le comportement et l'arbre, sans
+micro ni haut-parleur. Restent à voir en séance :
+
+- l'enchaînement réel pause → transcription du morceau → premier jeton, avec
+  le coût vrai de Whisper sur un morceau court ;
+- le premier son à l'engagement : qu'il sorte bien à 2 s et pas à la
+  livraison du rassembleur ;
+- qu'une reprise avant le premier son ne laisse échapper AUCUN son (le banc
+  le vérifie sur la bouche, pas sur la carte) ;
+- l'écho : la voix engagée parle pendant que le micro écoute encore.
+
+### 10.4 Les réglages à essayer en séance
+
+| Réglage | Aujourd'hui | À essayer | Pourquoi |
+|---|---|---|---|
+| `eou_patience_ms` | 2500 | 1200 | c'est lui, pas le rassembleur, qui coûte les 8 s (§ 10.1) |
+| `eou_max_prolongations` | 3 | 1 | borne la patience à une prolongation |
+| `stt_fenetre_ajustee` | décochée | cochée, ou `chute_fin_de_phrase` à 0 | aujourd'hui le réglage de chute est inerte |
+| `envoi_speculatif` | décochée | cochée | entraîne `tour_decouple` |
+| `speculation_ms` | 1000 | 1000 puis 700 | plus tôt = plus de morceaux, plus de transcriptions |
+| `engagement_ms` | 2000 | 2000 puis 1500 | la bascule retenue → engagée |
+
+### 10.5 Le premier essai : la voix muette (séance du 2026-12-15 23:30)
+
+**Relevé** : la réactivité est nettement meilleure, mais la synthèse ne se fait
+plus entendre du tout — sauf la phrase d'intro. Au journal, `t_premiere_phrase`
+et `t_premier_son` sont nuls sur **tous** les tours vocaux (donc aucune phrase
+n'a même été versée à la synthèse), et un outil est refusé avec « la réponse
+n'a jamais été engagée ».
+
+**Cause** : `silence_s` vaut `inf` tant que personne n'a jamais parlé, et le
+battement tourne cinq fois par seconde dès le ▶. Le tout premier battement
+tirait l'engagement dans le vide — il n'y avait aucune réponse à engager — et
+posait le drapeau « déjà dit », qui ne retombait qu'à une **reprise** de
+parole. Or une reprise n'arrive jamais sur une phrase dite d'un trait : toutes
+les réponses retenues le restaient, pour la séance entière.
+
+**Deux corrections**, parce que le défaut a deux faces :
+
+1. **Le droit de s'engager naît fermé et s'ouvre avec le MORCEAU envoyé**, pas
+   avec le temps qui passe. Tant qu'aucun morceau n'est parti, il n'y a rien à
+   engager, et un silence de dix minutes n'y change rien.
+2. **La fenêtre LIT l'état au lieu d'attendre l'événement**
+   (`Chaine.engagement_atteint`). Transcrire un morceau prend des dixièmes,
+   parfois des secondes : si le seuil tombe dans cet intervalle, l'événement a
+   déjà eu lieu sans rien trouver, et la retenue posée ensuite ne serait plus
+   jamais levée. Le seuil déjà franchi fait partir la réponse **engagée**.
+
+### 10.6 Ce qui reste faux : la ligne `reactivite` mêle deux tours
+
+**Mesuré** sur la même séance, tour 2 : `t_fin_parole = 0`,
+`t_confirmation = 7584`, `t_envoi = 23303`. Un envoi anticipé part à une
+seconde de silence : ces deux instants ne parlent pas de la même phrase.
+
+La raison est mécanique. En mode anticipé, le rassembleur continue de livrer la
+phrase entière (point 6) et appelle donc `parole_finie()` — qui écrit sur le
+tour *suivant*, puisqu'un tour vole déjà. L'envoi, lui, date le tour que le
+morceau a ouvert. La ligne porte la fin de parole d'une phrase et l'envoi de la
+suivante.
+
+Trois issues, à trancher : **(a)** en mode anticipé, ne plus dater la fin de
+parole ni la confirmation — la patience et le critère, eux, ne sont pas des
+instants et survivent ; **(b)** les poser sur le tour en vol, quitte à ce que
+ce soit celui du morceau précédent ; **(c)** une ligne par phrase en plus de la
+ligne par tour. **(a)** est le moins faux et ne coûte rien de ce que le temps 1
+cherchait.
+
+### 10.7 La seconde de pause est trop longue — mesuré, et ramené à 500 ms
+
+**Relevé en séance** : « 1 s est trop long ». Mesuré, il a raison, et le
+chiffre dit de combien.
+
+Les 44 s d'`enregistrement_16k.wav` passées dans le **vrai** Silero, avec la
+porte micro et le seuil VAD du poste : 858 trames de parole sur 1373 (62 %), et
+**50 pauses internes** — les silences entre deux plages de parole à l'intérieur
+d'une même phrase. Leur distribution se coupe en deux, nettement :
+
+| | ms |
+|---|---|
+| 40 pauses sur 50 | 32 · 32 · … · 128 · 224 · 224 · **288** |
+| les 10 autres | **544** · 576 · 576 · 768 · 832 · 928 · 1216 · 1280 · 1440 · 2080 |
+
+Les quarante premières sont des respirations et des liaisons entre les mots :
+les prendre pour une fin de phrase couperait au milieu d'un mot. Les dix
+autres sont les vraies hésitations. **Entre 288 et 544 ms, il n'y a rien.**
+
+| seuil | pauses qui tirent |
+|---|---|
+| 300 à 500 ms | **10** sur 10 — le plateau |
+| 600 à 800 ms | 6 à 7 |
+| 1000 ms (l'ancien défaut) | **4 seulement** |
+
+D'où **`speculation_ms` = 500** : le haut du plateau. Même rendement qu'à
+300 ms, avec 212 ms de marge au-dessus de la plus longue pause intra-mot, et la
+réponse qui commence à s'écrire deux fois plus tôt qu'à une seconde.
+
+**Et une conséquence pour `engagement_ms`, qui vaut 2000.** La plus longue
+pause interne mesurée est de **2080 ms** : le seuil actuel passe donc 80 ms en
+dessous d'une pause réelle de cette séance, et la voix s'y serait engagée avant
+la fin de la phrase. Mais la pause suivante dans l'ordre décroissant est à
+1440 ms : **1500 ms porte exactement le même risque qu'à 2000 — une pause sur
+cinquante — en gagnant une demi-seconde.** En dessous de 1440, le risque
+quadruple d'un coup (4 pauses sur 10 dépassent à 1200 ms). C'est un réglage
+vif : il se change en séance, et 1500 est le prochain à essayer.
+
+**Réserve honnête** : un seul enregistrement, une seule voix, un seul débit. Le
+creux 288/544 peut être propre à cet extrait — c'est le premier réglage à
+reprendre si des morceaux partent coupés au milieu d'un mot.

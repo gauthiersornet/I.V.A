@@ -101,6 +101,15 @@ class Champ:
     # marquer À CÔTÉ de la valeur : l'aide, sous le champ, ne saute pas aux
     # yeux de qui regarde la ligne. Posé par `dire_si_introuvable`.
     absent: bool = False
+    # LA CASE EST GRISÉE PARCE QUE LE CERVEAU ACTIF NE SAIT PAS LE FAIRE.
+    #
+    # Ce n'est pas « absent du poste » : le réglage est parfaitement valable,
+    # il garde sa valeur enregistrée, et il redeviendra réglable au prochain
+    # changement de cerveau. Ce qu'il faut dire, c'est POURQUOI — une case
+    # grisée sans motif est un bouton qui ne répond pas (§ 1 de `fenetre.py`).
+    # Posé par `griser_sans_capacite`.
+    grise: bool = False
+    motif_grise: str = ""
     # LES CHOIX D'UN CHAMP DYNAMIQUE SANS SON MODULE. Un choix « dynamique »
     # se relève chez le module — qui n'existe pas avant le ▶ : l'onglet
     # n'offrait alors RIEN, pas même « aucun ». Rapporté : « je ne peux même
@@ -278,6 +287,7 @@ DECISIONS = list(ct.DECISIONS)
 # marqueur sert à la RETIRER au relevé suivant : sans lui, chaque ⟳ empilerait
 # un avertissement de plus, et le dernier ne vaudrait pas mieux que le premier.
 MARQUE_INTROUVABLE = "⚠ introuvable :"
+MARQUE_GRISEE = "🚫 indisponible :"
 
 
 def dire_si_introuvable(champ: Champ, releves: Sequence,
@@ -460,9 +470,47 @@ def construire(registre, config, *, droits_corps: Sequence[Droit] = (),
                 b.ouvert = True
                 break
 
+    griser_sans_capacite(p, registre)
     p.avertissements = _avertir(p, config)
     p.blocs.sort(key=lambda b: (_RANG_ONGLET.get(b.onglet, 9), b.titre))
     return p
+
+
+def griser_sans_capacite(p: Panneau, registre) -> list:
+    """Grise les cases dont le cerveau actif ne déclare pas la capacité.
+
+    Rend la liste des clés grisées — c'est ce que le banc éprouve, et c'est
+    aussi ce qu'un journal de démarrage peut dire en une ligne.
+
+    **Lu au manifeste, jamais au nom du connecteur** (§ 4.5 du briefing de
+    l'envoi anticipé), et lu même quand le mod n'a pas démarré : une case
+    grisée doit l'être dès l'onglet, avant tout ▶.
+
+    Ne lève jamais. Sans réponse du registre, on ne grise RIEN : griser par
+    défaut rendrait la case inaccessible le jour où le registre tousse, et
+    c'est le mauvais sens de l'erreur — une case cochée à tort se décoche, une
+    case grisée à tort ne se coche plus.
+    """
+    try:
+        capacites, cerveau = registre.capacites_du_cerveau()
+    except Exception as e:                                    # noqa: BLE001
+        logger.debug("🖥️  capacités du cerveau : %s", e)
+        return []
+    grises = []
+    for champ in p.champs():
+        entree = cf.CAPACITE_REQUISE.get(champ.cle)
+        if not entree:
+            continue
+        capable = bool((capacites or {}).get(entree[0]))
+        if capable:
+            continue
+        motif = cf.motif_sans_capacite(champ.cle, cerveau)
+        champ.grise = True
+        champ.motif_grise = motif
+        if motif:
+            champ.aide = f"{champ.aide}\n\n{MARQUE_GRISEE} {motif}".strip()
+        grises.append(champ.cle)
+    return grises
 
 
 def _entrees(registre):

@@ -139,8 +139,22 @@ cas("la durée de pause qui déclenche l'observation est un réglage déclaré, 
     "pas un nombre caché dans le code", _champ is not None)
 egal("… elle se compte en millisecondes entières",
      (_champ or {}).get("type"), "entier")
-egal("… une seconde par défaut — la valeur tranchée au § 3 du briefing",
-     (_champ or {}).get("defaut"), 1000)
+# 500 ms, ET C'EST MESURÉ, pas la seconde devinée au § 3 du briefing. Relevé
+# sur `enregistrement_16k.wav` avec le vrai Silero : les respirations et les
+# liaisons entre mots tiennent sous 288 ms, les vraies hésitations commencent à
+# 544. Entre 300 et 500 le rendement est identique — dix pauses attrapées sur
+# dix — donc on prend le haut du plateau, pour la marge.
+egal("… 500 ms par défaut : au-dessus des respirations mesurées, au-dessous "
+     "de la plus courte vraie hésitation", (_champ or {}).get("defaut"), 500)
+_spec = (_champ or {}).get("defaut") or 0
+_fin = (cf.SCHEMA_PAR_CLE.get("silence_ms") or {}).get("defaut") or 0
+cas("… et elle reste PLUS COURTE que le silence de fin de phrase, sinon "
+    "l'annonce arriverait après la fermeture et ne servirait à rien",
+    0 < _spec < _fin, detail=f"{_spec} ms contre {_fin} ms")
+_eng = (cf.SCHEMA_PAR_CLE.get("engagement_ms") or {}).get("defaut") or 0
+cas("… et plus courte que le seuil d'engagement : le morceau doit PARTIR "
+    "avant que la réponse ne s'engage, sinon la retenue ne sert à rien",
+    0 < _spec < _eng, detail=f"{_spec} ms contre {_eng} ms")
 egal("… et elle est VIVE : la régler en séance doit mordre tout de suite, "
      "sinon on ne peut pas la mesurer", (_champ or {}).get("regime"), cf.VIF)
 
@@ -225,8 +239,14 @@ else:
     _quoi, _l = _tr.lignes[-1]
     egal("la ligne se nomme, pour se retrouver dans le journal", _quoi,
          "reactivite")
-    _attendus = set(rea.INSTANTS) | set(rea.COMPTEURS) | {"depuis", "clos"}
+    # LES MOTS DU SCELLEMENT EN FONT PARTIE depuis le § 9.4 : la liste est
+    # celle de l'instrument, et c'est elle qui garantit qu'aucun champ libre
+    # n'est apparu entre deux versions.
+    _attendus = (set(rea.INSTANTS) | set(rea.COMPTEURS) | set(rea.MOTS)
+                 | {"depuis", "clos"})
     egal("… elle ne porte QUE les champs déclarés", set(_l), _attendus)
+    egal("… et les deux mots du scellement y sont, vides quand personne n'a "
+         "scellé", (_l.get("patience"), _l.get("critere_inacheve")), ("", ""))
     _suspects = [(c, v) for c, v in _l.items()
                  if c in rea.INSTANTS or c in rea.COMPTEURS
                  if not (v is None or isinstance(v, (int, float)))]
@@ -452,6 +472,62 @@ egal("un rappel d'observation qui lève ne coûte pas la phrase", len(_segs), 1)
 cas("… et la capture continue d'entendre après lui", _segs[0][2] > 0 if _segs
     else False)
 
+# -- C-7. LE RESTE, annoncé à la fermeture du segment ------------------------
+# Quand l'envoi anticipé est coché, le rassembleur ne soumet plus rien (point 6
+# de la directive) : le modèle ne reçoit QUE des morceaux annoncés. Il faut
+# donc qu'aucune parole ne puisse échapper aux annonces — y compris celle qui
+# n'a jamais connu de pause au milieu.
+_ec, _tires, _reprises, _segs = ecouteur(
+    suite(("s", 10), ("p", 40), ("s", 120)), speculation_ms=3000)
+cas("réglée plus longue que le silence de fin, la pause ne tire JAMAIS en "
+    "cours de phrase", _reprises == [] and len(_tires) <= 1,
+    detail=f"{len(_tires)} annonce(s), {len(_reprises)} reprise(s)")
+egal("… et pourtant la parole est annoncée : une fois, à la fermeture — sans "
+     "elle, une phrase dite d'un trait ne partirait jamais au modèle",
+     len(_tires), 1)
+egal("… la phrase s'est bien fermée", len(_segs), 1)
+if _tires:
+    _long, _depuis, _jusqu = _tires[0]
+    egal("… le reste part du début du segment", _depuis, 0)
+    cas("… et s'arrête au DERNIER MOT : la fermeture n'emporte pas les deux "
+        "secondes et demie de silence qui l'ont déclenchée",
+        _jusqu == 49, detail=f"jusqu_a={_jusqu}")
+    egal("… l'audio annoncé est exactement celui de ces bornes",
+         _long, (_jusqu - _depuis) * mt.TRAME)
+
+# La borne haute se prend sur `_trames_depuis_parole`, pas sur le compteur de
+# silence que CHAQUE PROLONGATION remet à zéro. Avec des prolongations, la
+# seconde soustraction désignerait un point au milieu de la pause et le morceau
+# emporterait des secondes de vide.
+_ec, _tires, _reprises, _segs = ecouteur(
+    suite(("s", 10), ("p", 40), ("s", 400)), speculation_ms=3000,
+    transcrire=lambda _a: "je réfléchis…")
+if _tires:
+    cas("prolongée trois fois, la borne du reste tient toujours au dernier "
+        "mot — le compteur lu n'est pas celui que la prolongation efface",
+        _tires[-1][2] == 49, detail=f"bornes={[(d, j) for _n, d, j in _tires]}")
+
+# Après une pause déjà annoncée, la fermeture ne redit pas ce qui est parti.
+_ec, _tires, _reprises, _segs = ecouteur(
+    suite(("s", 10), ("p", 40), ("s", 47), ("p", 40), ("s", 120)))
+_bornes = [(d, j) for _n, d, j in _tires]
+cas("la parole reprise puis fermée : les morceaux se suivent sans trou NI "
+    "RECOUVREMENT jusqu'au dernier mot — rien n'est dit deux fois au modèle",
+    all(_bornes[i][1] == _bornes[i + 1][0] for i in range(len(_bornes) - 1))
+    and all(d < j for d, j in _bornes), detail=repr(_bornes))
+
+# Éteint, c'est éteint : la fermeture n'annonce pas plus que la pause.
+_, _t_sans, _r_sans, _segs_sans = ecouteur(
+    suite(("s", 10), ("p", 40), ("s", 120)), speculation_ms=0, hameçons=False)
+cas("sans rappel, la fermeture n'annonce rien non plus",
+    not _t_sans and len(_segs_sans) == 1, detail=repr(_t_sans))
+
+# Et un observateur qui tombe à la fermeture ne coûte pas la phrase : c'est la
+# dernière chose qui se passe avant que le segment parte au fil de travail.
+_ec, _tires, _reprises, _segs = ecouteur(
+    suite(("s", 10), ("p", 40), ("s", 120)), speculation_ms=3000, leve=True)
+egal("un rappel qui lève À LA FERMETURE ne coûte pas la phrase", len(_segs), 1)
+
 # ============================================================================
 print("\n— D. Les sites : qui pose quoi, sur la vraie chaîne —")
 # ============================================================================
@@ -589,6 +665,227 @@ else:
              _l.get("clos"), rea.CLOS_FINI)
     finally:
         rea.debrancher()
+
+# ============================================================================
+# TEMPS 1 DU § 9.4 — OÙ PART LE TEMPS
+# ============================================================================
+# Deux ajouts, et pas un de plus : la ligne doit dire QUELLE PATIENCE s'est
+# appliquée et QUEL CRITÈRE l'a décidée, et le chronomètre doit séparer
+# l'attente d'une phrase entière du temps du moteur de synthèse.
+#
+# La première séance mesurée (§ 9.1) a buté exactement là : on lit huit
+# secondes et demie entre le dernier mot et la confirmation, et RIEN dans la
+# ligne ne dit si ce sont les huit secondes du rassembleur ou les dix de la
+# capture. Deux causes, le même chiffre, et deux réglages opposés.
+# ============================================================================
+if rea is not None:
+    print()
+    print("— TEMPS 1 : la ligne dit où le temps est parti —")
+
+    # -- E-1. Le vocabulaire est FERMÉ --------------------------------------
+    # C'est la même garantie que `CLOS` : aucune phrase de l'utilisateur ne
+    # peut se glisser dans la ligne. Un mot libre, ici, suffirait à y écrire
+    # ce qui vient d'être dit — et le journal de réactivité est précisément
+    # celui qui ne porte JAMAIS de contenu.
+    cas("la patience a un vocabulaire fermé",
+        hasattr(rea, "PATIENCES") and len(rea.PATIENCES) == 2)
+    cas("le critère d'inachèvement a un vocabulaire fermé de TROIS mots — "
+        "les trois indices de `_phrase_inachevee`",
+        hasattr(rea, "CRITERES") and len(rea.CRITERES) == 3)
+    if hasattr(rea, "CRITERES"):
+        for _mot in ("forme", "chute", "détecteur"):
+            cas(f"… dont « {_mot} »", _mot in rea.CRITERES)
+
+    # -- E-2. Ce que la ligne porte -----------------------------------------
+    _h = Horloge(10.0)
+    _tr = TraceFactice()
+    _k = chrono(_tr, _h)
+    _k.scellement(rea.PATIENCE_INACHEVEE, rea.CRITERE_DETECTEUR)
+    _k.parole_finie(8.5)
+    _k.envoi()
+    _k.fini()
+    _l = _tr.dernière
+    egal("la ligne dit quelle patience s'est appliquée",
+         _l.get("patience"), rea.PATIENCE_INACHEVEE)
+    egal("… et quel critère a tranché", _l.get("critere_inacheve"),
+         rea.CRITERE_DETECTEUR)
+    egal("… le silence reste mesuré comme avant", _l.get("t_fin_parole"), 0)
+    egal("… et la confirmation tombe bien 8,5 s après le dernier mot",
+         _l.get("t_confirmation"), 8500)
+
+    # -- E-3. Une patience NORMALE se dit aussi ------------------------------
+    # Le cas qu'on oublie. Dire « inachevée » et taire « normale » rendrait la
+    # ligne illisible : un champ vide se lit « je ne sais pas », et c'est
+    # justement ce qu'on vient de retirer.
+    _tr = TraceFactice()
+    _k = chrono(_tr, Horloge(0.0))
+    _k.scellement(rea.PATIENCE_NORMALE)
+    _k.parole_finie(3.0)
+    _k.envoi()
+    _k.fini()
+    egal("une patience normale est NOMMÉE, pas laissée vide",
+         _tr.dernière.get("patience"), rea.PATIENCE_NORMALE)
+    egal("… et sans critère, puisque aucun n'a eu à trancher",
+         _tr.dernière.get("critere_inacheve"), "")
+
+    # -- E-4. Un mot hors vocabulaire n'entre pas ---------------------------
+    _tr = TraceFactice()
+    _k = chrono(_tr, Horloge(0.0))
+    _k.scellement("je voudrais que tu regardes mes analyses", "forme")
+    _k.parole_finie(1.0)
+    _k.envoi()
+    _k.fini()
+    egal("une patience inconnue est REFUSÉE — c'est ce qui interdit à une "
+         "phrase de l'utilisateur d'entrer dans la mesure",
+         _tr.dernière.get("patience"), "")
+    egal("… et le critère, lui, passe : il était du vocabulaire",
+         _tr.dernière.get("critere_inacheve"), "forme")
+
+    # -- E-5. L'instant de la première phrase entière -----------------------
+    # § 9.4 point 2 : « où partent les 2 s de la synthèse ». Entre le premier
+    # jeton et le premier son, deux attentes se superposent — celle d'une
+    # phrase ENTIÈRE (le modèle écrit mot à mot) et celle de Kokoro. Sans cet
+    # instant, on ne sait pas laquelle on paie.
+    cas("le chronomètre sait dater la première phrase entière",
+        hasattr(rea.Chronometre, "premiere_phrase"))
+    cas("… et l'instant est dans la liste, donc dans la ligne",
+        "t_premiere_phrase" in rea.INSTANTS)
+    if "t_premiere_phrase" in rea.INSTANTS:
+        egal("… entre le premier jeton et le premier son, parce qu'une phrase "
+             "entière suppose des jetons et précède tout son",
+             (rea.INSTANTS.index("t_premier_token")
+              < rea.INSTANTS.index("t_premiere_phrase")
+              < rea.INSTANTS.index("t_premier_son")), True)
+    _h = Horloge(0.0)
+    _tr = TraceFactice()
+    _k = chrono(_tr, _h)
+    _k.parole_finie(0.0)
+    _k.envoi()
+    _h.avancer(1.0)
+    _k.premier_token()
+    _h.avancer(1.2)
+    _k.premiere_phrase()
+    _h.avancer(0.8)
+    _k.premier_son()
+    _k.fini()
+    _l = _tr.dernière
+    egal("la première phrase entière est datée", _l.get("t_premiere_phrase"),
+         2200)
+    egal("… et le moteur de synthèse ne porte plus que ce qui lui revient",
+         _l.get("t_premier_son") - _l.get("t_premiere_phrase"), 800)
+
+    # -- E-6. Le premier gagne, et hors tour rien n'est daté ----------------
+    _h = Horloge(0.0)
+    _tr = TraceFactice()
+    _k = chrono(_tr, _h)
+    _k.premiere_phrase()          # hors tour : la phrase d'accueil
+    _k.parole_finie(0.0)
+    _k.envoi()
+    _h.avancer(0.5)
+    _k.premiere_phrase()
+    _h.avancer(0.5)
+    _k.premiere_phrase()          # la deuxième phrase du tour
+    _k.fini()
+    egal("une phrase prononcée HORS tour ne date rien — sinon la toute "
+         "première mesure de chaque séance serait fausse",
+         _tr.dernière.get("t_premiere_phrase"), 500)
+
+    # -- E-7. Le rassembleur dit laquelle de ses deux patiences a servi -----
+    # Il est le seul à le savoir : la chaîne lui passe le drapeau, mais c'est
+    # `battre()` qui choisit entre les deux délais, et personne d'autre.
+    from core.voix import rassemblement as ra               # noqa: E402
+
+    class _Ph:
+        def __init__(self, texte, inachevee=False, motif=""):
+            self.texte, self.inachevee = texte, inachevee
+            self.motif_inacheve = motif
+            self.locuteur, self.role, self.provisoire = "moi", "u", False
+            self.ms_parole, self.audio = 1000, None
+
+    _livrees = []
+    _r = ra.Rassembleur(_livrees.append, delai_s=3.0,
+                        delai_inacheve_s=8.0, journal=MUET,
+                        horloge=Horloge(0.0))
+    _r.accueillir(_Ph("il est quelle heure"))
+    _r.battre(occupe=False, silence_s=3.1)
+    egal("une phrase finie part à la patience normale", len(_livrees), 1)
+    egal("… et le rassembleur le dit", _r.derniere_patience,
+         rea.PATIENCE_NORMALE)
+    egal("… sans nommer de critère", _r.dernier_critere, "")
+
+    _livrees.clear()
+    _r2 = ra.Rassembleur(_livrees.append, delai_s=3.0,
+                         delai_inacheve_s=8.0, journal=MUET,
+                         horloge=Horloge(0.0))
+    _r2.accueillir(_Ph("et ensuite il faut", inachevee=True,
+                       motif=rea.CRITERE_DETECTEUR))
+    _r2.battre(occupe=False, silence_s=3.1)
+    egal("une phrase inachevée NE PART PAS à trois secondes", len(_livrees), 0)
+    _r2.battre(occupe=False, silence_s=8.1)
+    egal("… elle part à huit", len(_livrees), 1)
+    egal("… et la patience est nommée", _r2.derniere_patience,
+         rea.PATIENCE_INACHEVEE)
+    egal("… avec le critère que la chaîne avait posé sur la phrase",
+         _r2.dernier_critere, rea.CRITERE_DETECTEUR)
+
+    # -- E-8. La forme se reconnaît même sans drapeau ------------------------
+    # `_inacheve()` relit la forme du texte pour rester juste quand on
+    # l'emploie seul. Elle doit alors NOMMER ce qu'elle vient de lire.
+    _livrees.clear()
+    _r3 = ra.Rassembleur(_livrees.append, delai_s=3.0,
+                         delai_inacheve_s=8.0, journal=MUET,
+                         horloge=Horloge(0.0))
+    _r3.accueillir(_Ph("et après il fait…"))      # aucun drapeau
+    _r3.battre(occupe=False, silence_s=8.1)
+    egal("une phrase marquée par Whisper part à la patience longue",
+         len(_livrees), 1)
+    egal("… et le critère dit « forme », même si la chaîne n'avait rien posé",
+         _r3.dernier_critere, rea.CRITERE_FORME)
+
+# ============================================================================
+# LE RÉGLAGE QUI NE PEUT PAS AGIR — relevé le 2026-12-15
+# ============================================================================
+# `chute_fin_de_phrase` vaut 0,5 sur ce poste, et l'écran le présente comme un
+# critère actif. Or la chute n'est calculée QUE dans `_passage_ajuste`, derrière
+# `stt_fenetre_ajustee` — décochée. `derniere_chute` reste donc `None` à chaque
+# phrase, et le deuxième des trois indices n'a jamais tranché une seule fois.
+#
+# C'est exactement le défaut que le code a déjà nommé deux fois : « déclaré ⇒
+# collecté » était vrai, « collecté ⇒ LU » ne l'était pas. On ne le corrige pas
+# en calculant la chute sur le passage ordinaire — ce serait un alignement de
+# plus par phrase, payé par tout le monde pour un indice qu'on n'a pas mesuré.
+# On le corrige en le DISANT : une fois, au journal, quand les deux réglages se
+# contredisent.
+from core.voix.moteurs import transcription as _tr_mod          # noqa: E402
+
+cas("le moteur sait dire qu'un réglage de chute ne peut pas agir",
+    hasattr(_tr_mod.Whisper, "chute_inerte"))
+if hasattr(_tr_mod.Whisper, "chute_inerte"):
+    class _FauxCfg:
+        def __init__(self, **v):
+            self.v = v
+
+        def lire(self, cle, defaut=None):
+            return self.v.get(cle.split(".")[-1], defaut)
+
+    _w = _tr_mod.Whisper.__new__(_tr_mod.Whisper)
+    _w.cfg = _FauxCfg(chute_fin_de_phrase=0.5, stt_fenetre_ajustee=False)
+    cas("réglée à 0,5 avec la fenêtre ajustée décochée : le réglage est INERTE",
+        _w.chute_inerte)
+    _w.cfg = _FauxCfg(chute_fin_de_phrase=0.5, stt_fenetre_ajustee=True)
+    cas("… la fenêtre cochée, il agit", not _w.chute_inerte)
+    _w.cfg = _FauxCfg(chute_fin_de_phrase=0.0, stt_fenetre_ajustee=False)
+    cas("… à zéro, il n'y a rien à signaler : l'indice est éteint",
+        not _w.chute_inerte)
+    # LE DRAPEAU DE L'AVERTISSEMENT VIT SUR LA CLASSE, et ce critère est là
+    # parce que le contraire a cassé `etape29_flux` : un moteur monté sans son
+    # constructeur — ce que font les bancs, et ce que `transcrire` ne peut pas
+    # savoir — levait un `AttributeError` sur le chemin le plus chaud du
+    # produit. Un avertissement de confort ne doit jamais coûter une
+    # transcription.
+    cas("… et le drapeau « déjà dit » existe SANS passer par le constructeur : "
+        "un moteur monté à la main transcrit quand même",
+        getattr(_tr_mod.Whisper, "_dit_chute_inerte", None) is False)
 
 # ============================================================================
 print()

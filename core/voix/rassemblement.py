@@ -147,6 +147,20 @@ class Rassembleur:
         self._morceaux = 0
         # Dit UNE FOIS que ça dure, sans jamais forcer l'envoi.
         self._dit_ca_dure = False
+        # POURQUOI LE DERNIER SCELLEMENT A PRIS CE TEMPS-LÀ — § 9.4 point 1.
+        #
+        # Lui seul le sait : la chaîne lui passe le drapeau d'inachèvement,
+        # mais c'est `battre()` qui choisit entre les deux délais, et personne
+        # d'autre. Deux attributs morts tant qu'on ne les lit pas — le
+        # rassembleur ne connaît ni le chronomètre ni le journal de session, et
+        # ce n'est pas à lui de les connaître : il RÉPOND, il ne déclare pas.
+        #
+        # Les mots sont ceux de `core.reactivite` (`PATIENCES`, `CRITERES`), et
+        # on ne les importe pas : le corps de la voix ne dépend pas de son
+        # instrument. Si l'un des deux vocabulaires changeait, c'est le critère
+        # E-7 d'`etape32` qui le dirait, pas un import.
+        self.derniere_patience = ""
+        self.dernier_critere = ""
 
     # -- ce que la chaîne appelle ------------------------------------------
     def accueillir(self, phrase) -> None:
@@ -205,6 +219,10 @@ class Rassembleur:
             if self._attente is None:
                 return
             if forcer:
+                # Ni l'une ni l'autre des deux patiences : rien n'a été
+                # attendu, on vide ce qui restait.
+                self.derniere_patience = ""
+                self.dernier_critere = ""
                 self._sortir("la séance se termine")
                 return
             maintenant = self._horloge()
@@ -245,11 +263,17 @@ class Rassembleur:
             if self._inacheve():
                 if silence_s + 1e-9 < self.delai_inacheve_s:
                     return
+                self.derniere_patience = "inachevée"
                 self._sortir(
                     "la phrase s'arrêtait au milieu, mais rien n'est venu "
                     "en %.1f s — on envoie ce qu'on a" % self.delai_inacheve_s)
                 return
             if silence_s + 1e-9 >= self.delai_s:
+                # LA PATIENCE NORMALE SE NOMME AUSSI, et le cas est celui qu'on
+                # oublie. Un champ laissé vide se lit « je ne sais pas » — soit
+                # exactement ce que ces deux mots viennent retirer de la ligne.
+                self.derniere_patience = "normale"
+                self.dernier_critere = ""
                 self._sortir("le silence a tenu %.1f s (mesuré à l'écoute, "
                              "pas à l'horloge)" % silence_s)
 
@@ -338,9 +362,23 @@ class Rassembleur:
         """
         p = self._attente
         if p is None:
+            self.dernier_critere = ""
             return False
-        return bool(getattr(p, "inachevee", False)) or texte_inacheve(
-            getattr(p, "texte", ""))
+        # LE CRITÈRE SE NOMME ICI, pas plus tard. Deux sources, et elles ne se
+        # valent pas : la chaîne a posé le motif en consultant les trois
+        # indices dans l'ordre, et c'est donc le sien qui prime. La relecture
+        # de la forme n'est qu'un filet pour l'emploi seul — au banc, ou depuis
+        # un appelant qui ne connaît pas le drapeau — et elle ne peut nommer
+        # que ce qu'elle vient de lire.
+        motif = str(getattr(p, "motif_inacheve", "") or "")
+        if bool(getattr(p, "inachevee", False)):
+            self.dernier_critere = motif
+            return True
+        if texte_inacheve(getattr(p, "texte", "")):
+            self.dernier_critere = motif or "forme"
+            return True
+        self.dernier_critere = ""
+        return False
 
     def _dire_si_ca_dure(self, maintenant: float) -> None:
         """Une VAD coincée retient le message SANS FIN — il faut le voir.

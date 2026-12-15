@@ -626,6 +626,27 @@ class Registre:
                           f"{e.motif or e.etat}")
         return instance, ""
 
+    def capacites_du_cerveau(self) -> tuple[dict, str]:
+        """Ce que le cerveau actif DÉCLARE savoir faire, et son nom.
+
+        Rend `({}, "")` quand il n'y en a pas : « aucun cerveau » n'est pas
+        « un cerveau sans capacité », et l'appelant doit pouvoir le distinguer
+        par le nom, qui est alors vide.
+
+        **Le manifeste se lit, même quand le mod n'a pas démarré.** C'est
+        voulu : une case grisée doit l'être dès l'onglet, avant tout ▶, et le
+        manifeste est lu bien avant qu'un seul `import` n'ait eu lieu (§ 1 de
+        ce fichier). Demander l'instance ferait griser toutes les capacités du
+        monde tant que la session n'est pas lancée.
+        """
+        nom = str(self.cfg.lire("ai.actif", "") or "").strip()
+        if not nom:
+            return {}, ""
+        for _cle, e in self.entrees.items():
+            if e.espace == "ai" and e.nom == nom:
+                return dict(getattr(e.manifeste, "capacites", {}) or {}), nom
+        return {}, nom
+
     def actifs(self) -> list[Entree]:
         return [e for e in self.entrees.values() if e.etat == ACTIF]
 

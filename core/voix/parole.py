@@ -348,6 +348,39 @@ class Pipeline:
             self.journal.warning("🔊 la synthèse a échoué : %s", panne["e"])
         return self._arret_leve()
 
+    def jeter(self, motif: str) -> None:
+        """JETER CETTE LECTURE-CI, **sans toucher au drapeau d'interruption.**
+
+        C'est le dernier palier de l'échelle du § 6.2, et il demandait une
+        chose qui n'existait pas : arrêter la voix sans arrêter le modèle.
+
+        Jusqu'ici, la seule façon d'arrêter une lecture était de lever
+        `Interruption` — le drapeau du TOUR. Or le § 6.2 point 8 sépare
+        explicitement les trois décisions : ce que fait la voix, ce que devient
+        le modèle, et ce qu'on lui dit. Jeter la lecture n'interrompt pas un
+        agent qui a fini de générer, et cela n'interrompt pas non plus un outil
+        à effet déjà parti. Lever le drapeau ferait les trois d'un coup.
+
+        Le verrou de coupure LOCAL à la lecture existait déjà pour une autre
+        raison — qu'un ⏹ du tour 1 ne soit pas effacé par l'ouverture du tour 2
+        (voir `_arret_leve`). C'est exactement le bon outil : on le pose ici
+        directement, et cette lecture-ci s'arrête, celle-là seule.
+
+        **La phrase en cours, elle, ne s'arrête pas d'elle-même** : la boucle
+        de lecture est dans `_jouer(m)`, qui bloque. C'est à l'appelant
+        d'appeler aussi `Lecteur.arreter()` — « sans attendre la fin de la
+        phrase ». Ici on jette ce qui RESTE.
+        """
+        with self._verrou:
+            if not self._coupe:
+                self._coupe = motif or "lecture jetée"
+        self.journal.info("🔊 lecture jetée — %s", motif)
+        # ON SORT DE LA PAUSE. Une lecture jetée pendant qu'elle est tue
+        # attendrait sinon une reprise qui ne viendra jamais : `_arret_leve`
+        # est consulté dans l'attente, mais laisser le drapeau de suspension
+        # posé derrière soi est une dette qu'on paie ailleurs.
+        self._suspendu.clear()
+
     def suspendre(self) -> None:
         """LA PAUSE RÉFLEXE — la vraie. La lecture s'arrête et ATTEND.
 

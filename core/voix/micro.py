@@ -758,6 +758,39 @@ class Ecouteur:
             # se ferme et se transcrit comme si de rien n'était.
             self.journal.warning("🎧 annonce de pause : %s", e)
 
+    def _annoncer_le_reste(self) -> None:
+        """Ce qui n'a pas encore été annoncé, à la FERMETURE du segment.
+
+        **La borne haute n'est pas celle de `_annoncer_la_pause`, et c'est le
+        point délicat.** Là-bas, `len(tampon) − trames_silence` désigne le
+        dernier mot, et la docstring explique pourquoi : l'annonce précède
+        toujours la première prolongation. Ici, non — on arrive après zéro, une
+        ou trois prolongations, et chacune a remis `_trames_silence` à zéro. La
+        soustraction désignerait alors un point au milieu de la pause, et le
+        morceau emporterait plusieurs secondes de silence.
+
+        `_trames_depuis_parole` est le bon compteur : il n'est JAMAIS remis à
+        zéro par une prolongation, seulement par une trame de parole. Il dit
+        donc exactement combien de trames de silence terminent le tampon.
+
+        Ne lève jamais, et ne touche à rien d'autre : un segment se ferme même
+        si personne n'écoute son dernier morceau.
+        """
+        if self._sur_envoi_anticipe is None:
+            return
+        depuis = self._annonce_jusqu_a
+        silence = self._trames_depuis_parole or 0
+        jusqu_a = max(0, len(self._tampon) - silence)
+        if jusqu_a <= depuis:
+            # Tout a déjà été annoncé, ou il n'y a pas eu de parole du tout.
+            return
+        self._annonce_jusqu_a = jusqu_a
+        try:
+            self._sur_envoi_anticipe(self._audio_entre(depuis, jusqu_a),
+                                     depuis, jusqu_a)
+        except Exception as e:                                # noqa: BLE001
+            self.journal.warning("🎧 annonce du reste : %s", e)
+
     def _reprise_de_parole(self) -> None:
         """La parole a repris après une annonce. Rouvre le droit d'annoncer.
 
@@ -820,6 +853,15 @@ class Ecouteur:
                 self._sur_fermeture()
             except Exception as e:                            # noqa: BLE001
                 self.journal.warning("🎧 rappel de fermeture : %s", e)
+        # LE RESTE DE LA PAROLE, ANNONCÉ AVANT TOUTE REMISE À ZÉRO.
+        #
+        # Sans lui, l'envoi anticipé perdrait une parole, et pas une parole
+        # rare : celle qu'on dit d'un trait sans pause au milieu, ou tout ce
+        # qui a été dit APRÈS la dernière annonce. Le rassembleur n'envoie plus
+        # rien quand le mode est actif (point 6 de la directive) — il faut donc
+        # que tout morceau de parole soit couvert par une annonce, et c'est ici
+        # la dernière chance de le garantir.
+        self._annoncer_le_reste()
         audio = self._audio()
         trames, prolonge = self._trames_parole, self._prolonge
         ms = trames * mt.TRAME * 1000 // mt.SR

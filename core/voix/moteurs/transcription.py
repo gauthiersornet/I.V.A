@@ -170,6 +170,16 @@ def dossier_du_modele(cfg) -> Path:
 class Whisper(mt.Transcription):
     nom = "faster-whisper"
 
+    # DÉCLARÉ SUR LA CLASSE, pas seulement dans `__init__`. Un avertissement
+    # dit une fois est du confort ; il ne doit pas pouvoir casser une
+    # transcription. Or un moteur se construit aussi sans son constructeur —
+    # `object.__new__` dans les bancs, qui ne posent QUE ce que le constructeur
+    # pose — et un attribut d'instance tout neuf y lève un `AttributeError`
+    # dans `transcrire`, c'est-à-dire sur le chemin le plus chaud du produit.
+    # Le défaut de classe rend le drapeau vrai partout, et `__init__` le
+    # repose pour que chaque moteur ait le sien.
+    _dit_chute_inerte = False
+
     def __init__(self, cfg, journal: Optional[logging.Logger] = None):
         from faster_whisper import WhisperModel
         self.journal = journal or logger
@@ -209,6 +219,8 @@ class Whisper(mt.Transcription):
         self.passages = {"ajuste": 0, "repli": 0, "ordinaire": 0}
         # Le doute du décodeur sur la fin de la DERNIÈRE phrase transcrite.
         self.derniere_chute: Optional[float] = None
+        # Dit une seule fois qu'un réglage de chute ne peut pas agir.
+        self._dit_chute_inerte = False
         # LE CHEMIN ENTIER, PAS LE NOM DU DOSSIER. « whisper-fast-turbo » ne
         # prouve rien : il y en a un dans l'installation, un autre à côté de
         # l'exécutable, un troisième dans un cache. Quand on cherche pourquoi la
@@ -246,6 +258,17 @@ class Whisper(mt.Transcription):
         qu'on n'a pas mesuré.
         """
         self.derniere_chute = None
+        # LE DIRE UNE FOIS PAR SÉANCE, et seulement si les deux réglages se
+        # contredisent. Le taire laissait croire à un indice actif ; le dire à
+        # chaque phrase noierait le journal sous la même ligne.
+        if not self._dit_chute_inerte and self.chute_inerte:
+            self._dit_chute_inerte = True
+            self.journal.warning(
+                "🎧 « chute de fin de phrase » est réglée, mais la fenêtre "
+                "ajustée est décochée : la chute n'est jamais calculée, et cet "
+                "indice d'inachèvement ne peut pas agir. Coche « Décoder sur "
+                "une fenêtre à la mesure du son », ou mets la chute à zéro "
+                "pour ne pas la croire active.")
         if self.fenetre_ajustee:
             try:
                 texte = self._passage_ajuste(audio, amorce)
@@ -366,6 +389,34 @@ class Whisper(mt.Transcription):
                                        mt.CHUTE_DEFAUT) or 0.0) > 0.0
         except (TypeError, ValueError):
             return False
+
+    @property
+    def chute_inerte(self) -> bool:
+        """Le réglage de chute est-il RÉGLÉ SANS POUVOIR AGIR ? — relevé le
+        2026-12-15, sur la première séance mesurée.
+
+        `chute_fin_de_phrase` vaut 0,5 sur ce poste, et l'écran le présente
+        comme le deuxième des trois indices d'inachèvement. Or la chute ne se
+        calcule que dans `_passage_ajuste`, derrière `stt_fenetre_ajustee` —
+        décochée. `derniere_chute` reste donc `None` à chaque phrase, et cet
+        indice-là n'a **jamais tranché une seule fois**.
+
+        C'est le défaut que ce code a déjà nommé deux fois ailleurs :
+        « déclaré ⇒ collecté » était vrai, « collecté ⇒ LU » ne l'était pas.
+
+        **On ne le corrige pas en calculant la chute sur le passage
+        ordinaire.** Ce serait un alignement de plus à chaque phrase — 124 ms
+        mesurées — payé par tout le monde pour un indice dont on n'a jamais vu
+        un seul verdict. On le corrige en le DISANT, une fois, quand les deux
+        réglages se contredisent : c'est ce que l'appelant fait de cette
+        propriété.
+        """
+        try:
+            regle = float(self.cfg.lire("core.chute_fin_de_phrase",
+                                        mt.CHUTE_DEFAUT) or 0.0)
+        except (TypeError, ValueError):
+            return False
+        return regle > 0.0 and not self.fenetre_ajustee
 
     def _chute(self, encode, ids, texte: str, trames: int) -> Optional[float]:
         """De combien la FIN de la phrase perd en probabilité. `None` = on ne

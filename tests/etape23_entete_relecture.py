@@ -30,6 +30,7 @@ le fil de l'interface, ce qui gèlerait jusqu'au ⏹ censé l'arrêter.
     python tests/etape23_entete_relecture.py
 """
 
+import ast
 import inspect
 import logging
 import sys
@@ -252,8 +253,47 @@ cas("l'en-tête est posée là où passent la voix, le clavier ET la relance —
     "dans un connecteur, elle serait à récrire autant de fois qu'il y a de "
     "cerveaux, et le premier oublié serait celui qu'on emploie une fois par "
     "mois", "self._avec_entete(texte)" in _orc)
-cas("… et nulle part ailleurs : la fenêtre PASSE un appelable, elle ne colle "
-    "rien elle-même", "ent.coller(" not in _fen)
+# … ET NULLE PART AILLEURS. Le critère cherchait `ent.coller(` dans la source
+# et il a rougi le jour où la fenêtre a eu une SECONDE ligne à coller — celle
+# de l'enveloppe d'interruption du § 6.2, que le briefing confie explicitement
+# à l'application. La règle n'était pas « la fenêtre ne colle jamais rien »,
+# c'était « la fenêtre ne compose pas l'EN-TÊTE DE DATE elle-même ». Un critère
+# écrit sur du texte disait la première ; on l'écrit sur l'arbre, et il dit la
+# seconde.
+_arbre_fen = ast.parse(_fen)
+
+
+def _chemin_appele(n):
+    if isinstance(n, ast.Attribute):
+        return f"{_chemin_appele(n.value)}.{n.attr}"
+    if isinstance(n, ast.Name):
+        return n.id
+    return "?"
+
+
+_entete_hors_lambda = []
+for _n in ast.walk(_arbre_fen):
+    if isinstance(_n, ast.Lambda):
+        continue
+    for _a in ast.iter_child_nodes(_n):
+        if isinstance(_a, ast.Call) and \
+                _chemin_appele(_a.func) == "ent.entete":
+            _entete_hors_lambda.append(_a.lineno)
+cas("… et nulle part ailleurs : la fenêtre PASSE un appelable, elle ne "
+    "compose jamais l'en-tête de date elle-même", not _entete_hors_lambda,
+    detail=f"lignes {_entete_hors_lambda}")
+_colles = [_chemin_appele(_n.func) for _n in ast.walk(_arbre_fen)
+           if isinstance(_n, ast.Call)
+           and _chemin_appele(_n.func) == "ent.coller"]
+cas("… et ce qu'elle colle, elle, ne vient jamais de `ent.entete` : les deux "
+    "lignes ont deux auteurs, et un seul point d'injection chacune",
+    all(not any(isinstance(_x, ast.Call)
+                and _chemin_appele(_x.func) == "ent.entete"
+                for _x in ast.walk(_n))
+        for _n in ast.walk(_arbre_fen)
+        if isinstance(_n, ast.Call)
+        and _chemin_appele(_n.func) == "ent.coller"),
+    detail=f"{len(_colles)} collage(s)")
 cas("l'appelable relit la configuration VIVE : cocher la case en cours de "
     "séance mord au tour suivant, sans rien relancer",
     "entete=lambda: ent.entete(self.config_)" in _fen)

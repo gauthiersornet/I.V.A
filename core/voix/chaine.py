@@ -55,6 +55,8 @@ from typing import Callable, Optional
 
 from core import reactivite as rea
 from core.voix import bargein as bg
+from core.voix import anticipation as an
+from core.voix import echelle as ec
 from core.voix import diarisation as di
 from core.voix import filtre_parole as fp
 from core.voix import micro as mi
@@ -141,12 +143,38 @@ class Phrase:
     # l'accumulateur qui tranche cela, et seulement en conjonction avec le
     # silence. Ici on ne répond qu'à « faut-il espérer d'autres chunks ».
     inachevee: bool = False
+    # LEQUEL DES TROIS INDICES A RÉPONDU « OUI » — § 9.4 point 1. Un mot du
+    # vocabulaire fermé de `core.reactivite.CRITERES`, ou `""`. Il voyage avec
+    # la phrase parce qu'il se CONNAÎT ici, à la transcription, et ne se lit
+    # que bien plus tard, au scellement : entre les deux, il n'y a aucun autre
+    # porteur. Jamais de contenu, jamais un morceau du texte.
+    motif_inacheve: str = ""
     ms_parole: int = 0
     audio: object = None
 
     @property
     def peut_embarquer(self) -> bool:
         return rl.peut_embarquer(self.role)
+
+
+@dataclass
+class Morceau:
+    """UN BOUT DE PAROLE À ENVOYER SANS ATTENDRE LA FIN — § 4.1.
+
+    Il voyage dans la MÊME file que les segments, et ce n'est pas une économie
+    de code : c'est la garde 2 du § 8.1. « Rien ne part tant qu'une
+    transcription est en cours » devient vrai sans rien écrire, parce que le
+    fil de travail ne fait qu'une chose à la fois et dans l'ordre. Deux files
+    auraient demandé un verrou de plus, et ce verrou aurait eu à connaître
+    l'ordre d'arrivée — qu'une file FIFO sait déjà.
+
+    `depuis` et `jusqu_a` sont des rangs de trames dans le tampon de l'écouteur.
+    Ils ne servent qu'au journal : la coupure tombe dans un silence d'au moins
+    une seconde, donc aucun mot n'est à cheval et il n'y a rien à recoller.
+    """
+    audio: object = None
+    depuis: int = 0
+    jusqu_a: int = 0
 
 
 @dataclass
@@ -245,11 +273,34 @@ class Instantane:
 
 
 class Chaine:
+
     """Le montage. Les moteurs et le carnet lui sont DONNÉS.
 
     Rien n'est construit ici : c'est le corps qui charge les moteurs et ouvre
     le carnet du micro courant, et c'est ce qui permet au banc de tout doubler.
     """
+
+    # LE DROIT DE S'ENGAGER NAÎT FERMÉ, ET IL VIT SUR LA CLASSE.
+    #
+    # MESURÉ, séance du 2026-12-15 23:30 : la synthèse ne se faisait plus
+    # entendre du tout, sauf la phrase d'intro. Au journal,
+    # `t_premiere_phrase` et `t_premier_son` nuls sur TOUS les tours vocaux, et
+    # un outil refusé avec « la réponse n'a jamais été engagée ».
+    #
+    # La cause : `silence_s` vaut `inf` tant que personne n'a jamais parlé, et
+    # le battement tourne cinq fois par seconde dès le ▶. Le tout premier
+    # battement tirait donc l'engagement dans le vide — il n'y avait aucune
+    # réponse à engager — et posait « déjà dit ». Or ce drapeau ne retombait
+    # qu'à une REPRISE de parole, qui n'arrive jamais sur une phrase dite d'un
+    # trait. Toutes les réponses retenues le restaient, pour la séance entière.
+    #
+    # D'où la règle : **c'est le MORCEAU ENVOYÉ qui ouvre le droit de
+    # s'engager**, pas le temps qui passe. Tant qu'aucun morceau n'est parti,
+    # il n'y a rien à engager, et un silence de dix minutes ne change rien à
+    # cela. Sur la classe, parce qu'une chaîne se monte aussi sans son
+    # constructeur — les bancs le font — et qu'un `AttributeError` tomberait
+    # alors dans le battement, c'est-à-dire sur tout le produit.
+    _engagement_dit = True
 
     def __init__(self, cfg, *, ecoute=None, transcription=None, synthese=None,
                  empreinte=None, fin_de_tour=None, chevauchement=None,
@@ -260,6 +311,25 @@ class Chaine:
                  sur_phrase: Optional[Callable[[Phrase], None]] = None,
                  sur_rejet: Optional[Callable[[str], None]] = None,
                  sur_segment: Optional[Callable] = None,
+                 # L'ÉCHELLE A PRÉVENU QUE LA LECTURE SAUTE — § 6.2 point 3.
+                 # Appelé DEPUIS LE FIL AUDIO : l'application doit repasser par
+                 # `after()`. Elle y compose l'enveloppe et décide du sort du
+                 # modèle ; la chaîne, elle, ne sait pas ce qu'est un tour.
+                 sur_interruption: Optional[Callable] = None,
+                 # UNE LECTURE VIENT DE S'ACHEVER, quelle qu'en soit la cause.
+                 # C'est le moment où une parole GARDÉE part enfin (point 6).
+                 sur_fin_de_lecture: Optional[Callable[[], None]] = None,
+                 # L'ENVOI ANTICIPÉ — § 4.1 et § 9.3. Deux rappels, et ils
+                 # partent tous deux DU FIL DE TRAVAIL, jamais de la trame :
+                 # ce qu'ils déclenchent — un tour, une interruption — n'a
+                 # rien à faire dans un rappel de carte son.
+                 sur_morceau: Optional[Callable[[str], None]] = None,
+                 sur_engagement: Optional[Callable[[], None]] = None,
+                 # LA REPRISE DE PAROLE, remontée au corps. Elle existait déjà
+                 # pour le COMPTE (étape 2) ; elle doit maintenant pouvoir
+                 # interrompre une réponse, et c'est la fenêtre qui sait si
+                 # une réponse retenue existe.
+                 sur_reprise_parole: Optional[Callable[[], None]] = None,
                  interruption: Optional[Interruption] = None,
                  lecteur=None,
                  horloge: Callable[[], float] = time.monotonic,
@@ -279,6 +349,14 @@ class Chaine:
         # parlait, rien ne remontait, et rien ne disait si c'était l'écoute,
         # la transcription ou le rôle qui avait écarté.
         self._sur_segment = sur_segment or (lambda _s: None)
+        self._sur_interruption = sur_interruption or (lambda _i: None)
+        self._sur_fin_de_lecture = sur_fin_de_lecture or (lambda: None)
+        self._sur_morceau = sur_morceau or (lambda _t: None)
+        self._sur_engagement = sur_engagement or (lambda: None)
+        self._sur_reprise_parole = sur_reprise_parole or (lambda: None)
+        # L'ENGAGEMENT SE DIT UNE FOIS PAR MORCEAU ENVOYÉ. Voir le défaut
+        # mesuré au-dessus de l'attribut de classe : il naît FERMÉ.
+        self._engagement_dit = True
         self.interruption = interruption if interruption is not None \
             else Interruption(self.journal)
 
@@ -292,6 +370,10 @@ class Chaine:
                             journal=self.journal)
         self.bargein = bg.BargeIn(cfg, echo=self.echo, horloge=horloge,
                                   journal=self.journal)
+        # L'ÉCHELLE D'INTERRUPTION — § 6.2. Elle vit À CÔTÉ du barge-in et
+        # non à sa place : la case `interruption_graduee` choisit laquelle des
+        # deux tranche, et décochée c'est le barge-in, à la ligne près.
+        self.echelle = ec.Echelle(cfg, horloge=horloge, journal=self.journal)
         self.suivi = di.Suivi(cfg, empreinteur=empreinte, voix=voix or {},
                               generosites=generosites or {},
                               assistant=assistant,
@@ -865,7 +947,8 @@ class Chaine:
         self._parlait = il_parle
 
         if not il_parle and depuis > self.echo.garde_s and \
-                not self.bargein.en_pause and self.bargein.ms_parole == 0:
+                not self.bargein.en_pause and self.bargein.ms_parole == 0 \
+                and not self.echelle.active:
             # Rien à surveiller : ni lecture en cours, ni traîne, ni parole
             # déjà commencée. On ne paie rien.
             self._fenetre_echo = []
@@ -1095,6 +1178,19 @@ class Chaine:
                 # sur un mélange ne vaut rien. On garde donc le verdict d'écho
                 # tel qu'il a été mesuré — c'est le moment où il est fiable.
 
+        if self.graduee:
+            # L'ÉCHELLE PREND LA MAIN — § 6.2, et le barge-in n'est pas
+            # consulté DU TOUT. Ses deux verdicts — pause réflexe et coupure
+            # ferme — sont précisément ce que l'échelle remplace : les laisser
+            # courir en parallèle ferait agir deux machines sur la même voix,
+            # et la coupure ferme lèverait le drapeau du tour entier que le
+            # point 8 veut justement laisser tranquille.
+            self._agir_echelle(self.echelle.trame(
+                vive.parle, assistant_parle=il_parle,
+                vad=vive.derniere_proba >= vive.seuil,
+                nous=self._verdict_echo, droit=self._droit_de_couper))
+            return
+
         v = self.bargein.trame(vive.parle, assistant_parle=il_parle,
                                # LE VERDICT DE CETTE TRAME-CI, à côté de
                                # « un segment est ouvert ». Le second enjambe
@@ -1204,6 +1300,141 @@ class Chaine:
             # Et rouvrir le tour ici effacerait aussi le plafond de fausses
             # alertes — donc rearmerait la pause réflexe que ce plafond venait
             # justement de couper.
+
+    # ==================================================================
+    # L'échelle d'interruption — § 6.2 du tour découplé
+    # ==================================================================
+    @property
+    def graduee(self) -> bool:
+        """La case `interruption_graduee` est-elle cochée ?
+
+        **Relue à chaque trame**, et non figée à la construction : on la coche
+        en séance pour essayer, et un réglage qui ne prendrait qu'au prochain
+        lancement serait un réglage qu'on tourne sans effet. Ne lève jamais —
+        une configuration illisible rend le comportement d'aujourd'hui, pas une
+        panne de voix.
+        """
+        try:
+            return bool(self.cfg.lire("core.interruption_graduee", False))
+        except Exception:                                     # noqa: BLE001
+            return False
+
+    @property
+    def en_lecture(self) -> bool:
+        """Une lecture est-elle en cours ? Lu depuis le fil de Tk, donc sans
+        le moindre verrou : c'est un attribut, posé et retiré par `_dire_seul`.
+        """
+        return self._pipeline is not None
+
+    def _agir_echelle(self, geste) -> None:
+        """Le geste de l'échelle, traduit en actes sur la voix.
+
+        **L'échelle ne touche à rien elle-même**, et c'est ce qui permet
+        d'éprouver les onze scénarios du § 6.2 sans carte son. Elle rend un
+        geste ; la traduction est ici, au seul endroit qui connaît à la fois le
+        lecteur et le pipeline.
+        """
+        quoi = getattr(geste, "quoi", ec.RIEN)
+        if quoi == ec.RIEN:
+            return
+        p = self._pipeline
+        if quoi == ec.BAISSER:
+            # LA VOIX BAISSE, ELLE NE S'ARRÊTE PAS. Un mot d'écoute ne coûte
+            # alors rien du tout : ni phrase répétée, ni blanc.
+            self.lecteur.attenuer(self.echelle.baisse)
+        elif quoi == ec.REMONTER:
+            # Elle remonte SANS RIEN RÉPÉTER : on ne l'avait pas tue.
+            self.lecteur.attenuer(1.0)
+        elif quoi == ec.PAUSE:
+            # LA PAUSE SERT À VÉRIFIER (§ 6.2 ter). Les deux gestes, et le
+            # second est celui qu'on oublie : `arreter()` seul coupe le morceau
+            # en cours, puis la boucle de lecture enchaîne sur le suivant.
+            self.lecteur.arreter()
+            if p is not None:
+                p.suspendre()
+        elif quoi == ec.REPRENDRE:
+            # ON REMONTE AVANT DE RELIRE, jamais après : la phrase repartirait
+            # sinon à voix basse, c'est-à-dire inaudible au moment même où l'on
+            # veut qu'elle soit entendue.
+            self.lecteur.attenuer(1.0)
+            self._rejouer(getattr(geste, "motif", ""))
+        elif quoi == ec.SAUTER:
+            self._jeter_la_lecture(
+                f"interruption graduée — {getattr(geste, 'critere', '')}",
+                critere=getattr(geste, "critere", ""))
+
+    def jeter_la_lecture(self, motif: str) -> bool:
+        """Jette ce qui restait à lire. Rend `False` s'il n'y avait rien.
+
+        Publique parce que la transcription s'en sert : un mot d'arrêt dit
+        par-dessus la lecture arrive des secondes après que la durée a décidé,
+        et c'est lui qui tranche alors (§ 6.4 point 1).
+        """
+        return self._jeter_la_lecture(motif)
+
+    def _jeter_la_lecture(self, motif: str, critere: str = "") -> bool:
+        """Le corps du saut — § 6.2 point 3.
+
+        **Sans attendre la fin de la phrase de l'utilisateur**, et sans
+        toucher au drapeau d'interruption : jeter la voix n'est pas interrompre
+        le modèle (point 8). Deux gestes, dans cet ordre : la phrase en cours
+        se coupe net (`arreter`), ce qui RESTE est jeté (`jeter`).
+        """
+        p = self._pipeline
+        if p is None:
+            return False
+        # LE RELEVÉ SE PREND AVANT DE JETER, et c'est la seule fenêtre où il
+        # est juste : le `finally` du pipeline verse la phrase en cours aux
+        # lues, et `en_cours` n'existe plus. Or c'est précisément elle que
+        # l'enveloppe cite avec ses points de suspension.
+        try:
+            lues, en_cours, restantes = p.etat_de_lecture()
+        except Exception:                                     # noqa: BLE001
+            lues, en_cours, restantes = [], "", []
+        self.lecteur.attenuer(1.0)
+        self.lecteur.arreter()
+        p.jeter(motif)
+        # ET L'ÉCOUTE TOLÈRE UN SILENCE D'AMORÇAGE. Qui vient de couper a
+        # interrompu pour DIRE quelque chose, et il lui faut un instant pour le
+        # formuler — sans quoi ce temps-là ferme le segment et coupe sa
+        # demande en deux.
+        try:
+            self.ecouteur.apres_coupure()
+        except Exception as e:                                # noqa: BLE001
+            self.journal.debug("\U0001f3a7 apres coupure : %s", e)
+        self._prevenir(ec.Interrompue(
+            critere=critere, motif=motif, lues=list(lues), en_cours=en_cours,
+            restantes=list(restantes), cumul_ms=self.echelle.cumul,
+            coupures=self.echelle.coupures))
+        return True
+
+    def suspendre_la_lecture(self) -> bool:
+        """La voix RESTE tue — la classe « attente » du § 6.4 point 1."""
+        p = self._pipeline
+        if p is None:
+            return False
+        self.lecteur.arreter()
+        p.suspendre()
+        return True
+
+    def reprendre_la_lecture(self) -> bool:
+        """La voix repart à la phrase qu'elle venait de dire."""
+        if self._pipeline is None:
+            return False
+        self.lecteur.attenuer(1.0)
+        self._rejouer("on reprend")
+        return True
+
+    def _prevenir(self, interrompue) -> None:
+        """Prévient l'application. **Ne lève jamais, et ne bloque pas.**
+
+        Un afficheur qui casse ne doit pas coûter la voix : on est sur le fil
+        audio, et une exception qui remonte d'ici tuerait la capture.
+        """
+        try:
+            self._sur_interruption(interrompue)
+        except Exception as e:                                # noqa: BLE001
+            self.journal.warning("\U0001f39a interruption non rapportee : %s", e)
 
     def _droit_de_couper_de(self, fenetre,
                             pendant_tts: bool = False) -> Optional[bool]:
@@ -1436,12 +1667,25 @@ class Chaine:
         rouvre le tour.
         """
         self.bargein.ouvrir_tour()
+        if self.graduee:
+            # **COCHÉE, LA LECTURE NE REPART PAS D'ICI.** C'est l'échelle qui
+            # décide quand reprendre, et elle a un cas que ce filet-ci casse :
+            # « attends » met la voix en pause ET LA Y LAISSE (§ 6.4 point 1).
+            # Or `_livrer` passe par ici juste avant que la phrase arrive à la
+            # fenêtre — la lecture repartirait donc pour être retue aussitôt
+            # après, c'est-à-dire un mot prononcé par-dessus quelqu'un qui
+            # vient de demander le silence.
+            #
+            # Le filet n'est pas perdu pour autant : `Pipeline`
+            # `_attendre_la_reprise` borne la pause à `segment_max_ms`, et une
+            # pause que personne ne lève coûte un blanc, pas la séance.
+            return
         p = self._pipeline
         if p is not None and p.suspendu:
             self.journal.debug("🔊 le tour repart — la lecture aussi")
             p.reprendre()
 
-    def _rejouer(self) -> None:
+    def _rejouer(self, motif: str = "") -> None:
         """Reprend la phrase interrompue DEPUIS SON DÉBUT.
 
         Reprendre au milieu d'un mot donnerait l'air d'avoir bafouillé, et
@@ -1459,8 +1703,14 @@ class Chaine:
             # précisément pour éviter.
             p.reprendre()
             if demande:
-                self.journal.info("🔊 fausse alerte — on reprend la phrase "
-                                  "depuis son début")
+                # LE MOTIF VIENT DE L'APPELANT depuis l'échelle : « fausse
+                # alerte » et « fin de la parole » mènent au même geste, et
+                # l'un dit « personne n'avait parlé », l'autre « il a fini de
+                # parler ». Les confondre au journal rendrait le réglage des
+                # seuils illisible.
+                self.journal.info("🔊 %s — on reprend la phrase depuis "
+                                  "son début",
+                                  motif or "fausse alerte")
         except Exception as e:                                # noqa: BLE001
             self.journal.debug("🔊 reprise : %s", e)
 
@@ -1542,10 +1792,133 @@ class Chaine:
         de long : une ligne de journal et un compteur.
         """
         rea.chrono().compter("envois_anticipes")
+        if not self.anticipe:
+            self.journal.info(
+                "🔭 pause repérée — %d trame(s) de parole depuis la "
+                "précédente [%d, %d) ; rien n'est envoyé, on compte",
+                jusqu_a - depuis, depuis, jusqu_a)
+            return
+        # LE MORCEAU PART EN FILE, IL NE SE TRANSCRIT PAS ICI. On est dans la
+        # trame : Whisper y prendrait deux à trois dixièmes de seconde, et ce
+        # sont précisément les dixièmes pendant lesquels l'utilisateur
+        # recommence à parler. Le fil de travail s'en charge, dans l'ordre.
         self.journal.info(
-            "🔭 pause repérée — %d trame(s) de parole depuis la précédente "
-            "[%d, %d) ; rien n'est envoyé, on compte",
-            jusqu_a - depuis, depuis, jusqu_a)
+            "🔭 pause repérée — %d trame(s) de parole [%d, %d) partent au "
+            "modèle", jusqu_a - depuis, depuis, jusqu_a)
+        # LE DROIT DE S'ENGAGER S'OUVRE ICI, et c'est le seul endroit avec la
+        # reprise de parole. Un morceau part : il y aura donc une réponse à
+        # engager, et le seuil de silence a de nouveau un sens.
+        self._engagement_dit = False
+        try:
+            self._segments.put(Morceau(audio=audio, depuis=depuis,
+                                       jusqu_a=jusqu_a))
+        except Exception as e:                                # noqa: BLE001
+            self.journal.warning("🔭 le morceau n'a pas pu être mis en "
+                                 "file (%s) — la phrase entière partira "
+                                 "comme avant", e)
+
+    # -- l'envoi anticipé : ce que le fil de travail en fait --------------
+    @property
+    def anticipe(self) -> bool:
+        """La case « Envoyer dès la première pause » est-elle cochée ?
+
+        Relue À CHAQUE PAUSE, comme toutes les cases vives : on la coche et on
+        la décoche en pleine séance pour comparer les deux comportements sur la
+        même conversation. Ne lève jamais — une configuration illisible rend le
+        comportement d'aujourd'hui, pas une panne de capture.
+        """
+        try:
+            return bool(self.cfg.lire("core.envoi_speculatif", False))
+        except Exception:                                     # noqa: BLE001
+            return False
+
+    @property
+    def seuil_engagement_s(self) -> float:
+        """`engagement_ms`, en secondes. Zéro ou moins = jamais d'engagement
+        automatique, et c'est une réponse : la voix attendra la confirmation du
+        rassembleur, comme avant la case."""
+        try:
+            return max(0.0, _entier(self.cfg, "engagement_ms", 2000) / 1000.0)
+        except Exception:                                     # noqa: BLE001
+            return 0.0
+
+    @property
+    def engagement_atteint(self) -> bool:
+        """Le seuil est-il DÉJÀ franchi, à l'instant où on demande ?
+
+        **L'engagement est un ÉVÉNEMENT ; la retenue est un ÉTAT.** Transcrire
+        un morceau prend des dixièmes, parfois des secondes : quand le seuil
+        tombe avant que le tour soit retenu, `engager()` ne trouve rien à
+        engager, et la retenue posée juste après n'est plus jamais levée. La
+        fenêtre doit donc pouvoir LIRE l'état au moment où elle ouvre un tour,
+        plutôt que d'attendre un événement déjà passé.
+
+        Ne lève jamais, et **le doute dit « retiens »** : retenir à tort se
+        rattrape au battement suivant, engager à tort fait parler par-dessus
+        quelqu'un qui n'a pas fini.
+        """
+        try:
+            seuil = self.seuil_engagement_s
+            if seuil <= 0.0:
+                return False
+            return float(self.ecouteur.silence_s) >= seuil
+        except Exception:                                     # noqa: BLE001
+            return False
+
+    def _voir_l_engagement(self, silence_s: float) -> None:
+        """Le silence a-t-il tenu `engagement_ms` ? — § 9.3. **Fil de travail.**
+
+        UNE SEULE FOIS PAR PAUSE, et le drapeau ne retombe qu'à la reprise de
+        la parole (`_parole_reprise`). Sans cette règle, le battement
+        engagerait vingt fois par seconde pendant tout le silence qui suit une
+        phrase — et chaque appel traverserait la fenêtre puis l'orchestrateur
+        pour n'y rien changer.
+
+        Ne lève jamais : l'engagement est un confort de réactivité, pas une
+        condition de la conversation. S'il manque, la voix parlera à la
+        confirmation du rassembleur, c'est-à-dire comme aujourd'hui.
+        """
+        if self._engagement_dit or not self.anticipe:
+            return
+        seuil = self.seuil_engagement_s
+        if seuil <= 0.0 or silence_s < seuil:
+            return
+        self._engagement_dit = True
+        self.journal.info("🔭 engagement — %.1f s de silence : la réponse "
+                          "part vraiment, les outils aussi", silence_s)
+        try:
+            self._sur_engagement()
+        except Exception as e:                                # noqa: BLE001
+            self.journal.warning("🔭 engagement : %s", e)
+
+    def _moudre_le_morceau(self, morceau: "Morceau") -> None:
+        """Transcrire CE MORCEAU SEUL et le remettre. **Fil de travail.**
+
+        **Seul, sans recouvrement, et sans comparer aucun texte.** C'est ce que
+        garantissent les bornes de l'annonce : la coupure tombe dans un silence
+        d'au moins `speculation_ms`, donc aucun mot n'est à cheval entre deux
+        morceaux, et la suite ne répète jamais le début (§ 4.1).
+
+        Ce décodage est **en plus**, pas à la place : celui du segment entier
+        reste nécessaire pour l'affichage et le journal de conversation
+        (§ 8.4 point 2). Une phrase en trois morceaux coûte donc trois
+        décodages de morceau plus celui du segment. C'est le prix du mode, et
+        il se lit dans `passages` du moteur.
+        """
+        texte = (self._transcrire(morceau.audio) or "").strip()
+        if not texte:
+            # Du bruit, ou notre propre voix. Rien ne part, et rien ne
+            # manque : le segment entier passera par le chemin ordinaire.
+            self.journal.info("🔭 morceau sans texte — rien ne part")
+            return
+        self.journal.info("🔭 morceau transcrit (%d signe(s)) — il part au "
+                          "modèle", len(texte))
+        try:
+            self._sur_morceau(texte)
+        except Exception as e:                                # noqa: BLE001
+            # Le morceau est perdu, pas la phrase : le segment entier suivra
+            # son chemin et la demande ne disparaît pas.
+            self.journal.warning("🔭 le morceau n'a pas pu être remis : %s", e)
 
     def _parole_reprise(self) -> None:
         """La parole a repris après une pause repérée. Comptée, et c'est tout.
@@ -1557,7 +1930,22 @@ class Chaine:
         qu'avec une impression.
         """
         rea.chrono().compter("reprises")
+        # LE DROIT DE S'ENGAGER SE ROUVRE ICI AUSSI. Sans cela, une phrase
+        # dite en cinq morceaux n'engagerait qu'une seule fois : la deuxième
+        # réponse retenue le resterait pour toujours, et la voix ne reviendrait
+        # qu'au tour suivant.
+        self._engagement_dit = False
         self.journal.info("🔭 la parole a repris après la pause repérée")
+        if not self.anticipe:
+            return
+        # ET ON LE DIT AU CORPS, TOUT DE SUITE. « La génération est interrompue
+        # tout de suite » (§ 9.3) : attendre la pause suivante ferait payer
+        # tous les jetons écrits entre les deux, et ce sont les jetons de
+        # SORTIE, les plus chers.
+        try:
+            self._sur_reprise_parole()
+        except Exception as e:                                # noqa: BLE001
+            self.journal.warning("🔭 reprise de parole : %s", e)
 
     # -- l'instantané : dans quelle situation ce son a-t-il été capté ? ------
     def _horodater(self) -> object:
@@ -1692,6 +2080,17 @@ class Chaine:
                 continue
             if segment is None:
                 return
+            if isinstance(segment, Morceau):
+                # PAS DE `_atterri()` NI DE `finally` ICI : un morceau n'a
+                # jamais été compté « en vol ». Il n'occupe pas la chaîne au
+                # sens du rassembleur — le segment dont il est tiré vit
+                # toujours, et c'est lui qui porte l'occupation.
+                try:
+                    self._moudre_le_morceau(segment)
+                except Exception as e:                        # noqa: BLE001
+                    self.journal.warning("🔭 morceau ignoré : %s", e)
+                self._battre()
+                continue
             try:
                 self._traiter(segment)
             except Exception as e:                            # noqa: BLE001
@@ -1744,6 +2143,11 @@ class Chaine:
             # dans la foulée — c'est la seule valeur qui dise « il a cessé de
             # parler il y a tant », et `_livrer` ne la reçoit pas.
             self._dernier_silence = silence
+            # L'ENGAGEMENT SE LIT ICI, et nulle part ailleurs. C'est le seul
+            # endroit qui voie le silence en temps audio HORS du fil de
+            # capture : le mettre dans la trame ferait partir une interruption
+            # de tour depuis un rappel de carte son.
+            self._voir_l_engagement(silence)
             self.rassembleur.battre(occupe, silence)
         except Exception as e:                                # noqa: BLE001
             self.journal.warning("🧩 rassemblement : %s", e)
@@ -1888,11 +2292,16 @@ class Chaine:
         # ON NE LIVRE PAS ENCORE. La phrase est attribuée et elle a la parole,
         # mais rien ne dit qu'elle est FINIE : le rassembleur laisse au
         # locuteur le temps de reprendre son souffle avant qu'elle ne parte.
+        # UN SEUL CALCUL POUR LES DEUX CHAMPS. Appeler `_phrase_inachevee`
+        # puis `_critere_inacheve` consulterait le détecteur de fin de tour
+        # DEUX FOIS par phrase — un passage de modèle de langue payé pour
+        # écrire un mot dans un journal.
+        critere = self._critere_inacheve(segment.texte,
+                                         getattr(segment, "chute", None))
         self.rassembleur.accueillir(
             Phrase(texte=segment.texte, locuteur=nom, role=role,
                    provisoire=provisoire,
-                   inachevee=self._phrase_inachevee(
-                       segment.texte, getattr(segment, "chute", None)),
+                   inachevee=bool(critere), motif_inacheve=critere,
                    ms_parole=segment.ms_parole,
                    audio=segment.audio))
         self._noter_sort(segment, f"remis au rassembleur — "
@@ -1900,7 +2309,26 @@ class Chaine:
 
     def _phrase_inachevee(self, texte: str,
                           chute: Optional[float] = None) -> bool:
-        """Q1 : cette phrase s'arrête-t-elle au milieu ? (briefing § 1.8)
+        """Q1 : cette phrase s'arrête-t-elle au milieu ? **Le OUI ou NON.**
+
+        Conservé parce que c'est la question qu'on pose, et parce qu'il a des
+        appelants qui n'ont que faire du détail. Le détail est dans
+        `_critere_inacheve`, qui fait tout le travail.
+        """
+        return bool(self._critere_inacheve(texte, chute))
+
+    def _critere_inacheve(self, texte: str,
+                          chute: Optional[float] = None) -> str:
+        """LEQUEL des trois indices répond « oui » — `""` si aucun.
+
+        Même question que `_phrase_inachevee`, même ordre, mêmes seuils : on
+        ne change pas une décision, on la fait PARLER. Le mot rendu est du
+        vocabulaire fermé de `core.reactivite.CRITERES`, et il va jusqu'à la
+        ligne du journal par la phrase puis par le rassembleur.
+
+        § 9.4 point 1. Sans lui, la ligne dit « huit secondes et demie » et
+        laisse deviner entre deux mécanismes qui appellent des réglages
+        opposés — le rassembleur ou la capture.
 
         TROIS INDICES, DANS CET ORDRE, ET ILS NE SE REMPLACENT PAS.
 
@@ -1924,7 +2352,7 @@ class Chaine:
         rien : la forme reste seule à répondre, ce qui était le cas d'avant.
         """
         if ra.texte_inacheve(texte):
-            return True
+            return rea.CRITERE_FORME
         if chute is None:
             chute = getattr(texte, "chute", None)
         seuil = self.ecouteur.seuil_chute
@@ -1932,18 +2360,20 @@ class Chaine:
             self.journal.info("🧩 la fin de la phrase perd %.2f de "
                               "probabilité (%.2f toléré) — on espère la suite",
                               chute, seuil)
-            return True
+            return rea.CRITERE_CHUTE
         m = self.moteurs.get(mt.FIN_DE_TOUR)
         if m is None or getattr(m, "muet", False) or not (texte or "").strip():
-            return False
+            return ""
         try:
-            return float(self._fin_de_tour(texte)) < self.ecouteur.seuil_fin_de_tour
+            if float(self._fin_de_tour(texte)) < self.ecouteur.seuil_fin_de_tour:
+                return rea.CRITERE_DETECTEUR
+            return ""
         except Exception as e:                                # noqa: BLE001
             # UN DÉTECTEUR QUI TOMBE NE RETIENT PAS LA PAROLE. Rendre « peut-
             # être inachevée » sur une panne ferait attendre le délai long à
             # chaque phrase, et l'on chercherait la lenteur ailleurs.
             self.journal.debug("🎧 fin de tour (scellement) : %s", e)
-            return False
+            return ""
 
     def _livrer(self, phrase: Phrase) -> None:
         """Le message est complet : il entre dans la conversation.
@@ -1958,6 +2388,12 @@ class Chaine:
         # spéculatif. `_sur_phrase` part vers la fenêtre, puis vers un fil, et
         # le silence mesuré par l'écoute n'y voyage pas. Elle ne décide rien et
         # ne lève jamais.
+        # POURQUOI CE SCELLEMENT A PRIS CE TEMPS-LÀ, avant de le dater : le
+        # rassembleur vient de choisir, et son choix s'efface au prochain
+        # battement. Ne lève jamais — c'est l'instrument, pas le tour.
+        rea.chrono().scellement(
+            getattr(self.rassembleur, "derniere_patience", ""),
+            getattr(self.rassembleur, "dernier_critere", ""))
         rea.chrono().parole_finie(self._dernier_silence)
         with self._verrou_suivi:
             self.suivi.ouvrir_tour()
@@ -2649,6 +3085,18 @@ class Chaine:
                             # à quelqu'un qui ne vous entend pas.
                             journal=self.journal)
         self._pipeline = pipeline
+        # UNE LECTURE NEUVE PART D'UNE ÉCHELLE NEUVE (§ 6.2 point 4) : cumul
+        # et compte appartiennent à la lecture, pas au tour. Une réponse qu'on
+        # a laissée finir ne lègue pas ses trois « mm » à la suivante.
+        self.echelle.ouvrir_lecture()
+        # ET À PLEIN VOLUME. Une baisse laissée derrière elle par
+        # l'interruption d'avant rendrait la lecture suivante inaudible, sans
+        # qu'une ligne du journal le dise — on chercherait la panne dans la
+        # synthèse, c'est-à-dire partout sauf à l'endroit qui a baissé le son.
+        try:
+            self.lecteur.attenuer(1.0)
+        except Exception as e:                                # noqa: BLE001
+            self.journal.debug("🔊 niveau non remis à plein : %s", e)
         # ON ÉCOUTE PENDANT QU'ON PARLE, dès qu'on ne se connaît pas encore
         # SOUS CETTE VOIX-LÀ. C'était réservé à la phrase d'accueil ; or
         # l'empreinte dépend du moteur ET de la voix choisie, et basculer de
@@ -2679,6 +3127,15 @@ class Chaine:
             self._pipeline = None
             if retirer is not None:
                 retirer()
+            # LA LECTURE EST FINIE, quelle qu'en soit la cause — menée au
+            # bout, jetée, ou coupée. C'est le moment où une parole GARDÉE par
+            # l'échelle part enfin (§ 6.2 point 6), et personne d'autre ne le
+            # sait : le tour, lui, peut être fini depuis une minute.
+            try:
+                self._sur_fin_de_lecture()
+            except Exception as e:                            # noqa: BLE001
+                self.journal.warning("🔊 fin de lecture non "
+                                     "rapportee : %s", e)
         if apprendre:
             # Rien capté — casque, micro coupé, pièce sourde — n'est pas un
             # échec : sans écho entendu, il n'y a rien à filtrer.
