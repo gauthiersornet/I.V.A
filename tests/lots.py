@@ -11,7 +11,7 @@
 # ============================================================================
 """LES LOTS — ne relancer que ce qu'on est susceptible d'avoir cassé.
 
-Quarante-sept bancs, plusieurs minutes pour le tour complet : à ce prix-là on ne
+Quarante-huit bancs, plusieurs minutes pour le tour complet : à ce prix-là on ne
 les relance pas à chaque retouche, et l'on finit par ne plus les relancer du
 tout. Les lots servent à ça — un domaine, les bancs qui le couvrent, et rien
 d'autre.
@@ -67,6 +67,11 @@ LOTS: dict[str, tuple[str, tuple[str, ...]]] = {
          # cochée : les deux machines se nourrissent des mêmes trames, au même
          # endroit, et casser l'une s'entend aussitôt dans l'autre.
          "etape35_interruption_graduee",
+         # L'ENVOI ANTICIPÉ DÉCOUPE LA PAROLE EN MORCEAUX À LA PAUSE, et c'est
+         # l'écouteur qui les annonce, sur le fil audio, sans fermer le
+         # segment : une erreur de borne coûte une parole dite deux fois ou
+         # perdue, et ne se voit nulle part ailleurs.
+         "etape36_envoi_anticipe",
          # FRONTIÈRES. La fenêtre ouvre et ferme la chaîne, l'orchestrateur
          # décide de ce qui remonte au modèle : casser l'un s'entend dans
          # l'autre.
@@ -84,6 +89,10 @@ LOTS: dict[str, tuple[str, tuple[str, ...]]] = {
          # LA BAISSE DE VOLUME, LA PAUSE ET LA REPRISE VIVENT DANS LE LECTEUR
          # ET LE PIPELINE : qui touche à la lecture touche à ce banc-là.
          "etape35_interruption_graduee",
+         # LA BOUCHE RETENUE EST UN QUATRIÈME ÉTAT DU PIPELINE : la réponse
+         # existe, s'accumule, et ne sonne pas encore. Qui touche à la lecture
+         # touche à ce qui la retient.
+         "etape36_envoi_anticipe",
          # FRONTIÈRES. `filtre_parole` décide de ce qui se prononce et où l'on
          # coupe ; la `Bouche` et l'affichage au fil vivent chez les deux
          # autres.

@@ -112,6 +112,19 @@ class Manifeste:
     # dans `journal_session` laissait un mod NEUF sans angle mort déclaré,
     # donc un journal muet là où il aurait dû prévenir.
     angles_morts: list[str] = field(default_factory=list)
+    # CE QUE LE MOD SAIT FAIRE, ET QUE LE CORPS N'A PAS À DEVINER — § 4.5 de
+    # `docs/briefing_envoi_speculatif.md`.
+    #
+    # « Le corps ne connaît aucun connecteur par son nom. » C'est une règle
+    # d'architecture, pas une préférence de style : le jour où Copilot saura
+    # interrompre une génération, il le déclarera, et pas une ligne de `core/`
+    # ne changera. Un `if id == "copilot"` quelque part dans le corps aurait,
+    # lui, survécu à la correction.
+    #
+    # Un dictionnaire ouvert et non une liste de noms connus : ce qui n'est pas
+    # déclaré vaut faux, et un nom inconnu du corps ne fait rien — il attend
+    # simplement le code qui le lira.
+    capacites: dict = field(default_factory=dict)
     # `mcp-externe` seulement
     commande: list[str] = field(default_factory=list)
     risque_defaut: str = ct.RISQUE_DEDUIT_DEFAUT
@@ -258,6 +271,9 @@ def _construire(brut: dict, racine: Path) -> Manifeste:
 
     nom = str(brut.get("nom", "") or ident or racine.name)
 
+    capacites = brut.get("capacites") or {}
+    if not isinstance(capacites, dict):
+        capacites = {}
     droits, e = _droits(brut.get("droits", []))
     err += e
 
@@ -295,6 +311,7 @@ def _construire(brut: dict, racine: Path) -> Manifeste:
         plateformes=_liste(brut.get("plateformes")),
         ressources=_liste(brut.get("ressources")),
         angles_morts=_liste(brut.get("angles_morts")),
+        capacites={str(k): bool(v) for k, v in capacites.items()},
         droits=droits, commande=commande, risque_defaut=risque_defaut,
         config=config, racine=racine, erreurs=err)
 

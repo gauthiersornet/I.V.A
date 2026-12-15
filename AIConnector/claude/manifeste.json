@@ -76,6 +76,9 @@
       "aide": "Quand il lance un travail de fond — un sous-agent, une commande longue — il peut SONNER à la fin pour te rendre le résultat, au lieu d'attendre que tu le relances. Il ne prend jamais la parole lui-même : il se met en file, et le corps lui donne le tour quand tu ne parles pas."
     }
   ],
+  "capacites": {
+    "envoi_anticipe": true
+  },
   "config": [
     {
       "cle": "auth",

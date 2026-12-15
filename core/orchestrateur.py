@@ -93,8 +93,24 @@ class Bouche:
     """
 
     def __init__(self, dire: Optional[Callable[[Iterable[str]], None]], *,
+                 retenue: bool = False,
                  journal: Optional[logging.Logger] = None):
         self._dire = dire
+        # RETENUE — § 4.2 du briefing de l'envoi spéculatif.
+        #
+        # Retenue, la bouche ACCUMULE et NE LANCE PAS SON FIL. C'est le point
+        # qui compte, et il n'est pas évident : on aurait pu laisser le fil
+        # partir et bloquer le générateur avant son premier `yield`. Mais
+        # `Chaine.dire` prend le verrou de parole et construit son pipeline à
+        # l'APPEL, pas au premier morceau — une bouche retenue tiendrait donc
+        # le verrou de parole et se déclarerait « en lecture » sans qu'un son
+        # existe. La fenêtre, qui retient une parole tant qu'une lecture dure,
+        # garderait alors cette parole pour toujours.
+        #
+        # Ne rien lancer du tout est à la fois plus simple et plus vrai : tant
+        # que personne n'est engagé, la synthèse n'a pas à savoir qu'un tour
+        # existe.
+        self._retenue = bool(retenue)
         self.journal = journal or logger
         self._file: queue.Queue = queue.Queue()
         self._fil: Optional[threading.Thread] = None
@@ -122,6 +138,70 @@ class Bouche:
     def ouverte(self) -> bool:
         return not self._fermee
 
+    @property
+    def retenue(self) -> bool:
+        """La réponse est-elle encore muette ? **Lu depuis le fil du tour.**"""
+        return self._retenue
+
+    def engager(self) -> None:
+        """Le silence a tenu : ce qui était retenu peut se dire — § 9.3.
+
+        Idempotent, et appelé sans savoir si la bouche était retenue : la
+        fenêtre engage à chaque fois que le seuil tombe, et vérifier d'abord
+        ferait deux appels là où un seul suffit.
+        """
+        if not self._retenue:
+            return
+        self._retenue = False
+        self.journal.info("🔊 réponse engagée — ce qui était retenu se dit")
+        self._demarrer()
+
+    def jeter(self, motif: str = "") -> None:
+        """Jeter ce qu'on tenait. **Rien n'a été prononcé : rien à rattraper.**
+
+        Elle se FERME en même temps, et c'est voulu : ce qui serait versé
+        ensuite par un flux qu'on vient d'interrompre aurait l'air d'être
+        parti, et ne serait jamais lu. Fermer ici est la seule façon de ne pas
+        mentir à `verser`.
+
+        Elle ne touche NI à `Interruption` NI au connecteur : jeter une voix
+        n'interrompt pas un modèle, et c'est tout le § 8.3.
+        """
+        self._fermee = True
+        perdu = 0
+        while True:
+            try:
+                if self._file.get_nowait() is not None:
+                    perdu += 1
+            except queue.Empty:
+                break
+        self._dit.clear()
+        if perdu:
+            self.journal.info("🔊 %d phrase(s) jetée(s) sans être prononcée(s)"
+                              " — %s", perdu, motif or "réponse interrompue")
+        # ET ON RELÂCHE QUI ATTENDAIT LA FIN DE LECTURE. Le tour découplé pose
+        # un rappel « quand la lecture s'achève » ; une lecture qui n'a jamais
+        # commencé ne s'achèvera jamais, et ce rappel ne partirait pas.
+        self._fin_de_lecture()
+
+    def _demarrer(self) -> None:
+        """Lance le fil de parole s'il ne tourne pas déjà. Jamais retenue.
+
+        **C'EST ICI QUE SE DATE LA PREMIÈRE PHRASE ENTIÈRE** — § 9.4 point 2.
+        Pas dans `verser`, et la différence est tout l'intérêt de l'instant :
+        une bouche retenue a reçu sa phrase depuis longtemps sans que la
+        synthèse en sache rien. Daté à `verser`, l'instant mesurerait « le
+        modèle a écrit une phrase » ; daté ici, il mesure « la synthèse a reçu
+        une phrase », et c'est bien la frontière qu'on cherchait : ce qui vient
+        après lui appartient à Kokoro, ce qui vient avant appartient au modèle
+        et à la retenue.
+        """
+        if self._retenue or self._dire is None or self._fil is not None:
+            return
+        rea.chrono().premiere_phrase()
+        self._fil = threading.Thread(target=self._parler, daemon=True)
+        self._fil.start()
+
     def verser(self, texte: str, *, redire: bool = False) -> bool:
         """Une phrase de plus. Rend `False` si elle avait déjà été dite.
 
@@ -145,9 +225,7 @@ class Bouche:
             self._dit.append(texte)
         if self._dire is None:
             return True                # rien à quoi parler : on note, on passe
-        if self._fil is None:
-            self._fil = threading.Thread(target=self._parler, daemon=True)
-            self._fil.start()
+        self._demarrer()
         # LA FILE N'EST PAS BORNÉE, et c'est voulu : ce qui borne l'avance,
         # c'est la profondeur du pipeline de synthèse, pas ce tuyau-ci. Le
         # borner ici bloquerait la lecture du flux du modèle — donc la
@@ -322,6 +400,13 @@ class Bouche:
 # lui dise. Trois : deux essais peuvent tenir à un argument mal formé qu'il
 # corrige ; le troisième est un piétinement.
 PIETINEMENT = 3
+
+# COMBIEN DE TEMPS UN APPEL GARÉ PATIENTE. `engagement_ms` vaut deux secondes,
+# mais rien ne promet qu'un engagement arrive : la fenêtre peut se fermer, le
+# fil de capture s'arrêter. Sans borne, l'appel tiendrait le flux du modèle
+# pour toujours — et le cerveau ne répondrait plus du tout, ce qui est le seul
+# défaut de ce chantier dont l'utilisateur ne pourrait pas sortir seul.
+ATTENTE_ENGAGEMENT_S = 30.0
 
 # Le nombre de relances de la boucle. Ce n'est pas une limite de travail mais
 # un garde-fou : au-delà, quelque chose ne converge pas, et laisser tourner
@@ -548,6 +633,20 @@ class Orchestrateur:
         # le dit au modèle, qui sinon relancerait l'outil en croyant qu'il n'a
         # pas eu lieu.
         self.outil_a_effet = ""
+        # ------------------------------------------------------------------
+        # LA RÉPONSE RETENUE — § 4.2 et § 9.3 de l'envoi spéculatif
+        # ------------------------------------------------------------------
+        # Deux transitions, et elles ne reviennent jamais en arrière : retenue
+        # → engagée, ou retenue → jetée. Un drapeau et un événement suffisent.
+        #
+        # `_porte_engagement` est l'attente des OUTILS. Un `Event` et non un
+        # verrou : plusieurs appels d'une même salve attendent ensemble, et
+        # l'engagement les relâche tous d'un coup. Il naît POSÉ — un
+        # orchestrateur qui n'a jamais rien retenu ne fait attendre personne.
+        self.retenue = False
+        self._porte_engagement = threading.Event()
+        self._porte_engagement.set()
+        self._reponse_jetee = ""
 
     # ------------------------------------------------------------------
     # § 7.3 — le verrou de la session sans trace
@@ -734,6 +833,111 @@ class Orchestrateur:
         self.journal.info("⏹ génération interrompue — %s", motif)
         return True, "génération interrompue"
 
+    # ------------------------------------------------------------------
+    # § 9.3 — retenir, engager, jeter
+    # ------------------------------------------------------------------
+    def retenir(self) -> None:
+        """Le PROCHAIN tour s'écrira muet, outils garés — § 4.2.
+
+        Appelé avant `tour()`, depuis la fenêtre, quand un morceau part à la
+        première pause. Le tour qui vole déjà n'est pas touché : on ne retient
+        pas après coup une réponse qu'on est en train d'entendre.
+        """
+        self.retenue = True
+        self._reponse_jetee = ""
+        self._porte_engagement.clear()
+        self.journal.info("🔭 réponse retenue — muette, outils garés")
+
+    def engager(self) -> None:
+        """Le silence a tenu `engagement_ms` : la réponse part vraiment.
+
+        Deux gestes, et l'ordre compte : **les outils d'abord, la voix
+        ensuite.** Un outil garé peut porter la phrase qui l'annonce (« je
+        regarde le planning ») ; relâcher la voix la première ferait dire
+        « je regarde » avant que quoi que ce soit regarde.
+
+        Idempotent : la fenêtre engage à chaque battement où le seuil est
+        franchi, et compter les appels serait un état de plus pour rien.
+        """
+        if not self.retenue:
+            return
+        self.retenue = False
+        self._porte_engagement.set()
+        bouche = self.bouche
+        if bouche is not None:
+            bouche.engager()
+
+    def jeter_la_reponse(self, motif: str) -> tuple[bool, str]:
+        """La parole a repris : cette réponse n'a plus d'objet — § 4.3.
+
+        QUATRE GESTES, ET AUCUN N'EST FACULTATIF :
+
+        ① on interrompt la génération — chaque jeton écrit après la reprise
+           est payé pour rien, et c'est la décision 3 du briefing ;
+        ② la bouche jette ce qu'elle tenait : rien n'a été prononcé ;
+        ③ les appels garés sont libérés EN REFUS. C'est celui qu'on oublie, et
+           il coûte cher : un gestionnaire d'outil abandonné bloque la session
+           du SDK, et le cerveau ne répond plus du tout ;
+        ④ la porte de l'engagement se rouvre, sans quoi le tour SUIVANT — qui
+           n'a rien à retenir — attendrait un engagement qui ne viendra pas.
+
+        Rend `(interrompu, motif)` : l'interruption, elle, peut légitimement
+        échouer — un outil à effet déjà parti va jusqu'au bout (§ 9.3), et
+        l'appelant doit pouvoir le dire au modèle dans la suite.
+        """
+        self._reponse_jetee = str(motif or "reprise de parole")
+        ok, dit = self.interrompre_la_generation(self._reponse_jetee)
+        bouche = self.bouche
+        if bouche is not None:
+            try:
+                bouche.jeter(self._reponse_jetee)
+            except Exception as e:                            # noqa: BLE001
+                self.journal.warning("🔊 la bouche n'a pas pu être vidée : "
+                                     "%s", e)
+        # LE DRAPEAU TOMBE AVANT DE RELÂCHER, et dans cet ordre : un appel qui
+        # se réveille doit trouver « jetée », sinon il s'exécute.
+        self.retenue = False
+        self._porte_engagement.set()
+        return ok, dit
+
+    def _attendre_l_engagement(self, nom: str) -> str:
+        """Garer un appel jusqu'à l'engagement. Rend un MOTIF DE REFUS, ou `""`.
+
+        **Aucun outil ne s'exécute avant l'engagement, lecture comprise.** Le
+        briefing le dit en capitales et donne la raison : pour ne rien avoir à
+        défaire. Une lecture de fichier qu'on annule se raconte ; un courriel
+        parti, non.
+
+        Pourquoi attendre ici plutôt que garer dans la porte : la porte gare
+        une question posée à l'HUMAIN, et son garage se vide quand l'humain
+        répond. Ici personne n'a rien à répondre — c'est une durée de silence
+        qu'on attend, et elle n'a pas d'interlocuteur. Un second garage dans la
+        porte aurait deux maîtres et une seule file.
+
+        L'attente est BORNÉE : si la fenêtre tombe entre-temps, l'appel doit
+        refuser plutôt que tenir le flux du modèle pour toujours.
+        """
+        # LE JET SE LIT EN PREMIER, et c'est une correction qu'un critère a
+        # imposée. Un appel déjà posté par le connecteur arrive APRÈS la
+        # reprise de parole : `retenue` est alors retombé, le garage le
+        # laissait passer, et l'outil s'exécutait pour une réponse que
+        # personne n'entendra jamais. Ce n'est pas un cas rare — c'est le cas
+        # NORMAL, puisque `interrupt()` n'est pas instantané (§ 8.1).
+        if self._reponse_jetee:
+            return (f"réponse interrompue : {self._reponse_jetee}. L'appel "
+                    f"n'a pas été exécuté.")
+        if not self.retenue:
+            return ""
+        self.journal.info("🔭 « %s » est garé — la réponse n'est pas encore "
+                          "engagée", nom)
+        if not self._porte_engagement.wait(timeout=ATTENTE_ENGAGEMENT_S):
+            return ("la réponse n'a jamais été engagée — l'appel n'a pas été "
+                    "exécuté")
+        if self._reponse_jetee:
+            return (f"réponse interrompue : {self._reponse_jetee}. L'appel "
+                    f"n'a pas été exécuté.")
+        return ""
+
     def tour(self, texte: str, pieces: Sequence[ct.Piece] = ()) -> Resume:
         """Un tour complet, relances comprises. Ne lève jamais.
 
@@ -752,6 +956,10 @@ class Orchestrateur:
                 rea.chrono().abandon()
                 return r
 
+        # LE JET NE SURVIT PAS AU TOUR QU'IL VISAIT. Sans cette ligne, le
+        # tour SUIVANT — qui n'a rien à voir — verrait tous ses outils refusés
+        # au motif d'une reprise de parole vieille d'une minute.
+        self._reponse_jetee = ""
         tour = ct.Tour(texte=self._avec_entete(texte), pieces=list(pieces),
                        consigne_systeme=self.consigne_systeme)
         if self.trace is not None:
@@ -760,7 +968,8 @@ class Orchestrateur:
         # LA BOUCHE VIT LE TOUR ENTIER, relances comprises. Elle n'est pas
         # rouverte à chaque flux : ce qui a déjà été prononcé avant un appel
         # d'outil ne doit pas repartir quand le modèle reprend son fil.
-        bouche = Bouche(self._dire, journal=self.journal)
+        bouche = Bouche(self._dire, retenue=self.retenue,
+                        journal=self.journal)
         # ET ELLE SE VOIT DU DEHORS le temps du tour : c'est par elle que la
         # fenêtre fait prononcer une question vocale pendant qu'un outil
         # attend son autorisation — voir `Bouche.verser(redire=True)`.
@@ -771,7 +980,12 @@ class Orchestrateur:
         # avant l'appel et non après : ce qui nous intéresse est le temps que
         # MET le connecteur, et l'englober dans l'envoi le rendrait invisible.
         # Observation pure ; elle ne conditionne rien.
-        rea.chrono().envoi()
+        # `anticipe` SE DÉDUIT DE LA RETENUE, et il n'y a pas de paramètre de
+        # plus : un tour retenu est, par construction, un morceau d'un tour
+        # parlé qui dure encore. C'est exactement la condition sous laquelle la
+        # ligne de mesure ne doit PAS être versée — sans quoi une phrase dite
+        # en cinq morceaux produirait cinq mesures, toutes fausses.
+        rea.chrono().envoi(anticipe=self.retenue)
         try:
             flux = self.connecteur.envoyer(tour)
         except Exception as e:                                # noqa: BLE001
@@ -1027,6 +1241,15 @@ class Orchestrateur:
             # reste de sa salve n'a PAS eu lieu, sinon il enchaînera en
             # supposant que si.
             return ct.Resultat.refus(f"coupé : {coupe}")
+
+        # LE GARAGE DE L'ENGAGEMENT — avant le piétinement, avant le
+        # catalogue, avant la porte, avant tout. C'est la seule place qui
+        # tienne la promesse « aucun outil ne s'exécute avant l'engagement » :
+        # plus bas, on aurait déjà posé une question à l'humain pour un appel
+        # qu'une reprise de parole va refuser dans la seconde.
+        garage = self._attendre_l_engagement(appel.nom)
+        if garage:
+            return ct.Resultat.refus(garage)
 
         signature = f"{appel.nom}|{sorted((appel.arguments or {}).items())!r}"
         vus[signature] = vus.get(signature, 0) + 1

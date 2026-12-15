@@ -588,25 +588,95 @@ SCHEMA_CORPS: list[dict] = [
             "seul message. Le décompte ne court pas tant que quelqu'un parle : "
             "une phrase reprise après une hésitation attend sa vraie fin. "
             "0 = chaque tour part seul, comme avant."),
-    # CE RÉGLAGE NE DÉCIDE ENCORE DE RIEN — étape 1 et 2 du § 7 de
-    # `docs/briefing_envoi_speculatif.md`. Il règle la durée de pause à partir
-    # de laquelle la capture ANNONCE qu'une pause s'installe, et l'annonce est
-    # pour l'instant seulement comptée au journal.
+    # CINQ CENTS MILLISECONDES, ET C'EST MESURÉ — pas la seconde devinée au § 3.
     #
-    # Pourquoi poser le réglage avant d'en faire quoi que ce soit : il faut
-    # savoir COMBIEN DE FOIS il aurait tiré, et combien de fois la parole a
-    # repris derrière, sur de vraies séances, avant de décider d'envoyer quoi
-    # que ce soit par anticipation. Une valeur devinée sur un comportement
-    # qu'on n'a pas mesuré est la façon la plus sûre de régler le mauvais
-    # problème.
+    # Relevé sur les 44 s d'`enregistrement_16k.wav`, avec le VRAI Silero et la
+    # porte micro du poste : 50 pauses internes, et une distribution qui se
+    # coupe en deux. Quarante pauses tiennent sous 288 ms — ce sont les
+    # respirations et les liaisons entre les mots, celles qu'il ne faut
+    # SURTOUT pas prendre pour une fin de phrase. Les dix autres commencent à
+    # 544 ms : les vraies hésitations.
+    #
+    #   seuil 300 à 500 ms → 10 pauses tirent     ← le plateau
+    #   seuil 600 à 800 ms →  6 à 7 pauses
+    #   seuil 1000 ms      →  4 pauses seulement
+    #
+    # Entre 300 et 500 ms le rendement est le même : on attrape les dix. On
+    # prend donc 500, le haut du plateau — 212 ms de marge au-dessus de la plus
+    # longue pause intra-mot mesurée, et la réponse commence à s'écrire deux
+    # fois plus tôt qu'à une seconde. Descendre à 300 ne gagnerait pas un
+    # morceau de plus et mangerait la marge.
+    #
+    # Réserve honnête : un seul enregistrement, une seule voix, un seul débit.
+    # Le creux 288/544 peut être propre à cet extrait — c'est le réglage à
+    # reprendre en premier si des morceaux partent coupés au milieu d'un mot.
     _c("speculation_ms", "entier",
-       "Pause qui fait repérer une fin de phrase possible (ms)", 1000, VIF,
+       "Pause qui fait repérer une fin de phrase possible (ms)", 500, VIF,
        onglet=PERIPHERIQUES, groupe="Écoute fine", avance=True,
        aide="Au bout de cette pause, et une seule fois par pause, la capture "
-            "note ce qui a été dit depuis la précédente. Elle ne ferme rien et "
-            "n'envoie rien : la phrase vit exactement comme sans ce réglage. "
-            "0 = on ne note rien. Reste plus court que le silence de fin de "
-            "phrase, sinon l'annonce arrive après la fermeture."),
+            "note ce qui a été dit depuis la précédente — SANS fermer la "
+            "phrase, qui vit exactement comme sans ce réglage. Si « Envoyer au "
+            "modèle dès la première pause » est cochée, c'est aussi le moment "
+            "où ce morceau PART au modèle ; sinon il est seulement compté au "
+            "journal. 0 = on ne note rien. Trop court, on coupe entre deux "
+            "mots : mesuré sur ce poste, les respirations tiennent sous 300 ms "
+            "et les vraies hésitations commencent vers 550. Reste plus court "
+            "que le silence de fin de phrase, sinon l'annonce arrive après la "
+            "fermeture."),
+    # ------------------------------------------------------------------
+    # L'ENVOI ANTICIPÉ — § 4.6 et § 9.3 de `briefing_envoi_speculatif.md`
+    # ------------------------------------------------------------------
+    # LA CASE EST DÉCOCHÉE PENDANT TOUT LE CHANTIER, et ce n'est pas la
+    # décision 4 du briefing (« cochée d'origine ») : celle-là ne vaudra qu'une
+    # fois les bancs verts ET la séance « après » mesurée. Une case cochée
+    # pendant qu'on la construit fait de chaque séance une séance d'essai.
+    #
+    # ELLE EN ENTRAÎNE UNE AUTRE, et c'est assez rare pour être dit à l'écran :
+    # sans le tour découplé, une suite envoyée pendant qu'une lecture dure
+    # attendrait la fin de cette lecture — c'est-à-dire tout ce qu'on vient de
+    # gagner, rendu. Voir `ENTRAINE`.
+    _c("envoi_speculatif", "booleen",
+       "Envoyer au modèle dès la première pause, sans attendre la fin", False,
+       VIF, onglet=PERIPHERIQUES, groupe="Écoute fine", avance=True,
+       aide="Au lieu d'attendre d'être sûr que tu as fini, on envoie ce que tu "
+            "viens de dire dès la pause de « Pause qui fait repérer une fin de "
+            "phrase possible », et la voix parle dès qu'une phrase est prête. "
+            "Si tu reprends la parole, la réponse en cours est interrompue "
+            "— personne ne l'avait entendue — et la suite part comme un "
+            "message de plus, étiqueté. COCHÉE, ELLE ACTIVE D'OFFICE LE TOUR "
+            "DÉCOUPLÉ (« Rendre la main dès que le modèle a fini ») : sans "
+            "lui, une suite attendrait la fin de la lecture en cours, et il "
+            "n'y aurait plus rien à gagner. Décochée, tout se passe comme "
+            "aujourd'hui. Grisée si le cerveau actif ne sait pas interrompre "
+            "une réponse."),
+    # LE SECOND SEUIL, et c'est lui la nouveauté du § 9.3. Le premier
+    # (`speculation_ms`) dit quand le morceau PART ; celui-ci dit quand la
+    # réponse cesse d'être retenue.
+    #
+    # Pourquoi deux et non un : entre les deux, la réponse s'écrit sans que
+    # personne ne l'entende et sans qu'aucun outil ne parte. C'est exactement
+    # la fenêtre dans laquelle une reprise de parole ne coûte rien — ni un mot
+    # prononcé à retirer, ni un geste à défaire. La rendre nulle reviendrait à
+    # parler sur la première pause ; l'allonger, à ne plus rien gagner.
+    #
+    # MILLE CINQ CENTS, ET C'EST MESURÉ (§ 10.7). La plus longue pause INTERNE
+    # relevée sur `enregistrement_16k.wav` fait 2080 ms : le seuil de 2000 du
+    # § 9.3 passait donc 80 ms SOUS une pause réelle, et la voix s'y serait
+    # engagée avant la fin de la phrase. Mais la pause suivante, dans l'ordre
+    # décroissant, est à 1440 ms — d'où 1500 : le même risque qu'à 2000, une
+    # pause sur cinquante, pour une demi-seconde de gagnée. En dessous de 1440
+    # le risque quadruple d'un coup (4 pauses sur 10 dépassent à 1200 ms).
+    _c("engagement_ms", "entier",
+       "Silence après lequel la réponse part vraiment (ms)", 1500, VIF,
+       onglet=PERIPHERIQUES, groupe="Écoute fine", avance=True,
+       aide="Compté en silence depuis ton dernier mot, comme le premier seuil. "
+            "En dessous, la réponse s'écrit mais reste MUETTE et ses outils "
+            "attendent : si tu reprends, elle est jetée sans que rien n'ait "
+            "été dit ni fait. Au-delà, elle est engagée — la voix parle dès "
+            "qu'une phrase est prête, et les outils partent. Plus court, on "
+            "parle plus tôt mais on jette plus souvent ; plus long, l'inverse. "
+            "Reste au-dessus du premier seuil : en dessous, la réponse serait "
+            "engagée avant même d'être partie."),
     _c("rassemblement_inacheve_ms", "entier",
        "Silence à tenir si la phrase s'arrêtait au milieu (ms)", 8000, VIF,
        onglet=PERIPHERIQUES, groupe="Écoute fine", avance=True,
@@ -1201,6 +1271,92 @@ SCHEMA_CORPS: list[dict] = [
 ]
 
 SCHEMA_PAR_CLE = {c["cle"]: c for c in SCHEMA_CORPS}
+
+# ============================================================================
+# LES CASES QUI EN ENTRAÎNENT D'AUTRES
+# ============================================================================
+# Une seule aujourd'hui, et c'est déjà une de trop pour la laisser implicite.
+#
+# `envoi_speculatif` SUPPOSE `tour_decouple` : sans lui, `Orchestrateur.tour()`
+# attend la fin de la lecture, donc une suite envoyée pendant qu'une réponse se
+# lit encore attendrait cette lecture — c'est-à-dire la totalité de ce que
+# l'envoi anticipé vient de gagner.
+#
+# **ON NE COCHE PAS LA CASE DE L'AUTRE DANS SON DOS.** C'est la règle qui tient
+# tout le reste : un réglage qu'on modifie sans le dire ment à l'écran, et
+# celui qui décoche ensuite l'envoi anticipé se retrouverait avec un tour
+# découplé qu'il n'a jamais demandé. On LIT donc les deux ensemble, et la case
+# entraînée reste à la valeur que son propriétaire lui a donnée.
+ENTRAINE = {"envoi_speculatif": ("tour_decouple",)}
+
+
+def entraine(cfg, cle: str, defaut: bool = False) -> bool:
+    """La valeur EFFECTIVE d'une case, entraînements compris. Ne lève jamais.
+
+    `cfg.lire("core.<cle>")`, sauf qu'une case cochée ailleurs peut la rendre
+    vraie. C'est par ici que passe toute lecture d'une case entraînée — et
+    nulle part ailleurs, sinon le jour où l'on en ajoute une seconde, le
+    premier appelant oublié serait celui qu'on n'exerce qu'une fois par mois.
+    """
+    nom = str(cle or "").split(".")[-1]
+    try:
+        if bool(cfg.lire(f"core.{nom}", defaut)):
+            return True
+    except Exception:                                         # noqa: BLE001
+        return bool(defaut)
+    for meneuse, entrainees in ENTRAINE.items():
+        if nom not in entrainees:
+            continue
+        try:
+            if bool(cfg.lire(f"core.{meneuse}", False)):
+                return True
+        except Exception:                                     # noqa: BLE001
+            continue
+    return False
+
+
+# ----------------------------------------------------------------------------
+# LES CASES QUI DEMANDENT UNE CAPACITÉ AU CERVEAU
+# ----------------------------------------------------------------------------
+# {clé du réglage : capacité déclarée au manifeste}. L'écran grise la case et
+# dit pourquoi ; `core/panneau.py` le fait pour toutes, en une fois.
+#
+# **Elle est ici et non dans l'écran** pour la même raison qu'`ENTRAINE` : la
+# dépendance appartient au réglage, pas à la fenêtre qui le dessine. Le corps
+# ne connaît toujours aucun connecteur par son nom — il lit une capacité, et le
+# jour où Copilot saura interrompre une génération, il la déclarera et rien
+# ici ne changera (§ 4.5 du briefing).
+# {clé : (capacité attendue, motif à afficher quand elle manque)}.
+#
+# **Le motif nomme le CERVEAU, pas la capacité.** « le connecteur ne déclare pas
+# `envoi_anticipe` » est vrai et illisible : celui qui lit cette ligne veut
+# savoir quoi faire, et la seule chose qu'il puisse faire est changer de
+# cerveau. C'est la règle de tout ce qui est grisé dans I.V.A.
+CAPACITE_REQUISE = {
+    "envoi_speculatif": (
+        "envoi_anticipe",
+        "« {cerveau} » ne sait pas interrompre une réponse en cours "
+        "d'écriture : un envoi anticipé y laisserait deux réponses se "
+        "répondre l'une à l'autre."),
+}
+
+
+def motif_sans_capacite(cle: str, cerveau: str, *, capable: bool = False) -> str:
+    """Pourquoi la case est grisée — `""` quand elle ne l'est pas.
+
+    Ne lève jamais : un réglage qu'on ne sait pas justifier reste affiché.
+    """
+    if capable:
+        return ""
+    entree = CAPACITE_REQUISE.get(str(cle or "").split(".")[-1])
+    if not entree:
+        return ""
+    nom = str(cerveau or "ce cerveau").strip() or "ce cerveau"
+    try:
+        return entree[1].format(cerveau=nom)
+    except Exception:                                         # noqa: BLE001
+        return entree[1]
+
 
 # Défauts structurés — trop imbriqués pour tenir dans `defaut`.
 PRESSE_DEFAUT = {

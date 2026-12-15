@@ -563,8 +563,21 @@ class RenduPanneau:
             # et l'on ne savait plus laquelle allait avec lequel. C'est la
             # disposition de l'archive, et elle rend la ligne au libellé.
             v = tk.BooleanVar(value=bool(champ.valeur))
-            ttk.Checkbutton(cadre, text=etiquette,
-                            variable=v).pack(anchor="w", pady=1)
+            case = ttk.Checkbutton(cadre, text=etiquette, variable=v)
+            # GRISÉE, MAIS TOUJOURS LÀ, ET TOUJOURS À SA VALEUR ENREGISTRÉE.
+            #
+            # On ne la retire pas de l'écran : disparue, elle ferait croire que
+            # le réglage n'existe pas, et l'utilisateur chercherait. On ne la
+            # décoche pas non plus — ce serait écrire dans la configuration au
+            # nom de quelqu'un qui n'a rien demandé, et le réglage reviendrait
+            # faux au prochain « Enregistrer ». Le motif est dans l'aide, sous
+            # la case (`griser_sans_capacite`).
+            if getattr(champ, "grise", False):
+                try:
+                    case.state(["disabled"])
+                except Exception as e:                        # noqa: BLE001
+                    self.journal.debug("🖥️  %s : grisage (%s)", champ.cle, e)
+            case.pack(anchor="w", pady=1)
             self._vars[champ.chemin] = v
             self._aide(cadre, champ)
             return

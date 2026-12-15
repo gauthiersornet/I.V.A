@@ -121,7 +121,7 @@ Get-ChildItem tests\etape*.py | ForEach-Object { & .\venv\Scripts\python.exe $_.
 .\venv\Scripts\python.exe tests\lots.py
 ```
 
-**4755 critères.** Un seul banc ne passe pas sur un poste neuf —
+**4934 critères.** Un seul banc ne passe pas sur un poste neuf —
 `etape6_local`, qui exige `llama-cpp-python` : le cerveau local n'est pas une
 dépendance que l'installation pose en silence, et le banc le dit plutôt que de
 se taire.

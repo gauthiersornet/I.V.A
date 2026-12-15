@@ -97,10 +97,62 @@ QUOI = "reactivite"
 # cosmétique : c'est celui dans lequel on cherche une origine quand le premier
 # manque, et c'est dans cet ordre qu'une ligne se lit.
 INSTANTS = ("t_fin_parole", "t_confirmation", "t_envoi",
-            "t_premier_token", "t_premier_son")
+            "t_premier_token", "t_premiere_phrase", "t_premier_son")
 
 # Ce qui se compte pendant que la personne parle — étape 2, § 4.1.
-COMPTEURS = ("envois_anticipes", "reprises")
+# `suites` et `reponses_interrompues` sont le PRIX du mode : une suite est un
+# message de plus, et une réponse interrompue est un paquet de jetons de sortie
+# payés pour rien. Le gain se lit sur `t_premier_son` ; sans ces deux-là, on ne
+# saurait pas ce qu'il a coûté — et c'est la question du § 5 point 1.
+COMPTEURS = ("envois_anticipes", "reprises", "suites",
+             "reponses_interrompues")
+
+# LESQUELS SE COMPTENT SUR LE TOUR QUI VOLE, et non sur celui qu'on parle.
+#
+# La distinction n'est pas cosmétique, et elle m'a coûté un critère rouge.
+# `envois_anticipes` et `reprises` s'observent PENDANT qu'on parle, donc avant
+# que ce tour-là ne parte : ils vont sur `_prochain`. Une suite et une réponse
+# interrompue, elles, n'existent qu'APRÈS le premier envoi — le tour est déjà
+# en vol, et `_prochain` a été consommé. Comptées sur `_prochain`, elles en
+# recréaient un et atterrissaient sur la ligne du tour SUIVANT, qui n'avait
+# rien interrompu du tout.
+#
+# Router par le NOM et non par un argument : un appelant qui oublie le drapeau
+# écrit silencieusement dans la mauvaise ligne, et c'est le genre de faute
+# qu'aucun banc ne voit si l'on ne l'éprouve pas exprès.
+COMPTEURS_EN_VOL = ("suites", "reponses_interrompues")
+
+# ----------------------------------------------------------------------------
+# CE QUE LA LIGNE DIT DU SCELLEMENT — § 9.4 point 1
+# ----------------------------------------------------------------------------
+# La première séance mesurée a buté sur un chiffre qui ne dit pas sa cause.
+# Entre le dernier mot et la confirmation : 8,5 à 9,6 s. Or DEUX mécanismes
+# produisent cette durée-là, et ils appellent des réglages opposés :
+#
+#   • le rassembleur, qui accorde `rassemblement_inacheve_ms` (8 s) quand la
+#     dernière phrase s'arrête au milieu ;
+#   • la capture, qui prolonge le segment de `eou_patience_ms` (2,5 s) jusqu'à
+#     `eou_max_prolongations` fois — soit jusqu'à 10 s de silence avant même
+#     que le segment se ferme.
+#
+# Sans ces deux mots, on règle au hasard l'un des deux en croyant régler
+# l'autre. Avec eux, la ligne nomme son coupable.
+PATIENCE_NORMALE, PATIENCE_INACHEVEE = "normale", "inachevée"
+PATIENCES = (PATIENCE_NORMALE, PATIENCE_INACHEVEE)
+
+# LES TROIS INDICES DE `Chaine._phrase_inachevee`, dans leur ordre de
+# consultation — du moins cher au plus cher.
+CRITERE_FORME = "forme"            # les « … » que Whisper pose lui-même
+CRITERE_CHUTE = "chute"            # la probabilité des derniers jetons
+CRITERE_DETECTEUR = "détecteur"    # le modèle de fin de tour
+CRITERES = (CRITERE_FORME, CRITERE_CHUTE, CRITERE_DETECTEUR)
+
+# LES MOTS DE LA LIGNE, ET LEUR VOCABULAIRE. C'est la même garantie que `CLOS`
+# et elle vaut plus encore ici : ces deux champs sont les SEULS de la ligne qui
+# ne soient pas des nombres. Un mot libre y écrirait un jour ce qui vient
+# d'être dit — et le journal de réactivité est précisément celui qui ne porte
+# jamais de contenu.
+MOTS = {"patience": PATIENCES, "critere_inacheve": CRITERES}
 
 # Pourquoi la ligne s'est close. Un vocabulaire FERMÉ, et c'est ce qui garantit
 # qu'aucune phrase de l'utilisateur ne peut s'y glisser.
@@ -136,7 +188,8 @@ class Chronometre:
     # ------------------------------------------------------------------
     @staticmethod
     def _neuf() -> dict:
-        return {"instants": {}, "compteurs": {c: 0 for c in COMPTEURS}}
+        return {"instants": {}, "compteurs": {c: 0 for c in COMPTEURS},
+                "mots": {m: "" for m in MOTS}}
 
     def _mien(self) -> dict:
         """Le tour en cours de parole, créé au besoin. **Sous verrou.**"""
@@ -153,7 +206,11 @@ class Chronometre:
         """
         try:
             with self._verrou:
-                compteurs = self._mien()["compteurs"]
+                if nom in COMPTEURS_EN_VOL and self._courant is not None:
+                    quel = self._courant
+                else:
+                    quel = self._mien()
+                compteurs = quel["compteurs"]
                 if nom not in compteurs:
                     self.journal.debug("⏱ compteur inconnu : %s", nom)
                     return
@@ -161,7 +218,36 @@ class Chronometre:
         except Exception as e:                                # noqa: BLE001
             self.journal.debug("⏱ compteur %s : %s", nom, e)
 
-    # -- étape 1 : les cinq instants ------------------------------------
+    # -- § 9.4 : pourquoi le scellement a pris ce temps-là ---------------
+    def scellement(self, patience: str = "", critere: str = "") -> None:
+        """Quelle patience a servi, et quel indice l'a décidée.
+
+        Appelé par la chaîne à l'instant du scellement, AVANT `parole_finie` :
+        les deux décrivent le même battement, et celui-ci en donne la raison.
+
+        **Un mot hors vocabulaire est refusé, pas corrigé.** C'est tout
+        l'intérêt d'un vocabulaire fermé : il n'existe aucun chemin par lequel
+        une phrase de l'utilisateur entre dans la mesure, pas même une faute de
+        frappe dans un appelant. Le champ reste vide, et le journal dit lequel.
+        """
+        try:
+            with self._verrou:
+                mots = self._mien().setdefault(
+                    "mots", {m: "" for m in MOTS})
+                for nom, valeur in (("patience", patience),
+                                    ("critere_inacheve", critere)):
+                    v = str(valeur or "")
+                    if not v:
+                        continue
+                    if v not in MOTS[nom]:
+                        self.journal.debug("⏱ %s hors vocabulaire : %r",
+                                           nom, v[:30])
+                        continue
+                    mots[nom] = v
+        except Exception as e:                                # noqa: BLE001
+            self.journal.debug("⏱ scellement : %s", e)
+
+    # -- étape 1 : les instants ------------------------------------------
     def parole_finie(self, silence_s: float = 0.0) -> None:
         """Le rassembleur vient de sceller. Pose la fin de parole ET la
         confirmation, qui sont le même battement vu de deux côtés.
@@ -185,12 +271,31 @@ class Chronometre:
         except Exception as e:                                # noqa: BLE001
             self.journal.debug("⏱ fin de parole : %s", e)
 
-    def envoi(self) -> None:
+    def envoi(self, *, anticipe: bool = False) -> None:
         """La phrase part au modèle. C'est ici que le tour parlé devient le
-        tour en vol — et que le précédent, s'il volait encore, est versé."""
+        tour en vol — et que le précédent, s'il volait encore, est versé.
+
+        `anticipe` — UN MORCEAU DE PLUS DU MÊME TOUR PARLÉ (§ 9.3, point 8 de
+        la directive). Sans ce drapeau, chaque pause verserait une ligne sous
+        le mot « doublé » : une phrase dite en cinq morceaux produirait cinq
+        mesures, toutes fausses, et la séance deviendrait illisible. Avec lui,
+        il n'y a toujours qu'UNE ligne par tour parlé, et `t_envoi` reste
+        l'instant du PREMIER envoi — celui qu'on cherche, puisque c'est le
+        moment où le modèle a commencé à travailler.
+
+        Le compte des suites, lui, passe par `compter("suites")` : l'instant et
+        le dénombrement sont deux faits distincts, et les mêler ferait du
+        drapeau un compteur déguisé.
+        """
         ligne = None
         try:
             with self._verrou:
+                if anticipe and self._courant is not None:
+                    # Le tour vole déjà : on ne le verse pas, et `setdefault`
+                    # laisse `t_envoi` au premier morceau.
+                    self._courant["instants"].setdefault(
+                        "t_envoi", float(self._horloge()))
+                    return
                 if self._courant is not None:
                     ligne = self._rendre(self._courant, CLOS_DOUBLE)
                 self._courant = self._prochain or self._neuf()
@@ -219,6 +324,17 @@ class Chronometre:
     def premier_token(self) -> None:
         """Le connecteur a rendu son premier événement — le modèle a commencé."""
         self._premier("t_premier_token")
+
+    def premiere_phrase(self) -> None:
+        """La première phrase ENTIÈRE est versée à la synthèse — § 9.4 point 2.
+
+        Il sépare les deux attentes que `t_premier_son` additionnait : celle
+        d'une phrase complète, pendant que le modèle écrit mot à mot, et celle
+        du moteur de synthèse. Mesuré 1,7 à 3,8 s entre le premier jeton et le
+        premier son : sans cet instant, on ne sait pas laquelle des deux on
+        paie, donc on ne sait pas s'il faut toucher au découpage ou à Kokoro.
+        """
+        self._premier("t_premiere_phrase")
 
     def premier_son(self) -> None:
         """Un son sort vraiment de la carte. Daté au lecteur, pas à l'appel
@@ -304,6 +420,11 @@ class Chronometre:
                        else int(round((instants[nom] - depart) * 1000.0)))
                  for nom in INSTANTS}
         ligne.update(tour["compteurs"])
+        # LES MOTS APRÈS LES NOMBRES, et avec un repli : une ligne héritée
+        # d'avant ce champ se rend quand même, vide, plutôt que de faire
+        # tomber la clôture du tour qu'elle décrit.
+        mots = tour.get("mots") or {}
+        ligne.update({m: str(mots.get(m, "") or "") for m in MOTS})
         ligne["depuis"] = origine or INSTANTS[0]
         ligne["clos"] = clos if clos in CLOS else CLOS_FINI
         return ligne
