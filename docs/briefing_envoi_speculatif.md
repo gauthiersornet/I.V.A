@@ -641,7 +641,7 @@ les réponses retenues le restaient, pour la séance entière.
    déjà eu lieu sans rien trouver, et la retenue posée ensuite ne serait plus
    jamais levée. Le seuil déjà franchi fait partir la réponse **engagée**.
 
-### 10.6 Ce qui reste faux : la ligne `reactivite` mêle deux tours
+### 10.6 La ligne `reactivite` mêlait deux tours — corrigé le 2026-12-16
 
 **Mesuré** sur la même séance, tour 2 : `t_fin_parole = 0`,
 `t_confirmation = 7584`, `t_envoi = 23303`. Un envoi anticipé part à une
@@ -659,6 +659,42 @@ instants et survivent ; **(b)** les poser sur le tour en vol, quitte à ce que
 ce soit celui du morceau précédent ; **(c)** une ligne par phrase en plus de la
 ligne par tour. **(a)** est le moins faux et ne coûte rien de ce que le temps 1
 cherchait.
+
+**Tranché : (a).** `Chaine._livrer` ne date plus la fin de parole quand
+`anticipe` est vrai ; il le dit au journal en `debug` plutôt que de se taire.
+Ce qui en découle, et qui se lit dans la ligne :
+
+| champ | mode ordinaire | mode anticipé |
+|---|---|---|
+| `t_fin_parole` | `0` — l'origine | `null` |
+| `t_confirmation` | la part de la capture | `null` |
+| `depuis` | `t_fin_parole` | `t_envoi` |
+| `t_envoi` | la part de l'application | `0` — l'origine |
+| `patience`, `critere_inacheve` | mesurés | mesurés |
+
+Ce qui est perdu est exactement ce que le mode rend caduc : `t_confirmation`
+est l'attente de la confirmation, et l'envoi anticipé ne l'attend plus. Ce qui
+reste — le modèle, la synthèse, le premier son — est ce qu'on compare d'un mode
+à l'autre, et `t_premier_son` reste comparable à condition de lire les deux
+lignes depuis leur propre origine, que le champ `depuis` nomme.
+
+**Pourquoi pas (b).** La phrase finit APRÈS que le tour est parti : porter
+`t_fin_parole` sur le tour en vol le placerait après `t_envoi`. Or l'origine de
+la ligne se cherche dans l'ordre du § 6 (`Chronometre._rendre`) : elle
+deviendrait la fin de parole, et tous les intervalles de la ligne se liraient
+en négatif. Une ligne dont les signes s'inversent est pire qu'illisible, elle
+est crédible.
+
+**Un coin assumé.** `Chaine.anticipe` ne lit que la case ; la fenêtre, elle,
+exige en plus que le cerveau déclare `envoi_anticipe`. Case cochée sous un
+cerveau qui ne sait pas interrompre — `local` aujourd'hui — la phrase entière
+repart donc, et l'on perd deux dates qui étaient justes. Cette
+configuration-là est déjà dégradée : ses morceaux sont transcrits puis jetés,
+et la case y est grisée au panneau (§ 10.8). Entre perdre deux dates dans ce
+coin et en écrire deux fausses dans le cas courant, le choix n'hésite pas.
+
+**Éprouvé** par `tests/etape32_mesures_reactivite.py`, section D-1 bis : neuf
+critères, dont la ligne entière sous les deux modes et la patience qui survit.
 
 ### 10.7 La seconde de pause est trop longue — mesuré, et ramené à 500 ms
 

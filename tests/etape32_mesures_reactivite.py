@@ -569,6 +569,71 @@ else:
             abs(int(_l.get("t_confirmation") or 0) - 3200) <= 40,
             detail=repr(_l.get("t_confirmation")))
 
+        # -- D-1 bis. En mode anticipé, la fin de parole ne se date PLUS ---
+        # § 10.6, option (a). Le défaut mesuré : la phrase entière ne part
+        # plus au modèle (il l'a reçue en morceaux), mais le rassembleur
+        # scelle quand même — et ses dates atterrissaient sur le tour SUIVANT,
+        # qui n'avait pas prononcé cette phrase-là.
+        _tr.lignes.clear()
+        _h = Horloge(50.0)
+        rea.brancher(_tr, horloge=_h)
+        _phrases = []
+        k = ch.Chaine(config(silence_ms=2500, rassemblement_ms=3000,
+                             min_speech_ms=400, use_turn_detector=False,
+                             envoi_speculatif=True),
+                      ecoute=fx.EcouteFactice([], defaut=0.0),
+                      sur_phrase=_phrases.append,
+                      lecteur=lc.LecteurMuet(journal=MUET), journal=MUET)
+        cas("la chaîne se sait en mode anticipé quand la case est cochée",
+            k.anticipe is True)
+        k.rassembleur.accueillir(ch.Phrase(texte="bonsoir copilote",
+                                           locuteur="Gauthier",
+                                           role="interruptrice"))
+        k.ecouteur._trames_depuis_parole = int(3.2 * mt.SR / mt.TRAME)
+        k._battre()
+        egal("… le scellement livre la phrase comme avant : le journal de "
+             "conversation ne perd rien", len(_phrases), 1)
+        rea.chrono().envoi()
+        rea.chrono().fini()
+        _l = _tr.dernière
+        cas("… mais elle ne date PLUS la fin de parole : cette phrase est "
+            "partie en morceaux, et sa fin ne décrit pas le tour qui vole",
+            _l.get("t_fin_parole") is None,
+            detail=repr(_l.get("t_fin_parole")))
+        cas("… ni la confirmation, pour la même raison",
+            _l.get("t_confirmation") is None,
+            detail=repr(_l.get("t_confirmation")))
+        egal("… l'envoi devient donc l'origine de la ligne, et le champ "
+             "`depuis` le dit", _l.get("depuis"), "t_envoi")
+        egal("… l'envoi est bien à zéro, c'est-à-dire qu'il EST l'origine",
+             _l.get("t_envoi"), 0)
+        # CE QUI SURVIT. L'option (a) ne touche qu'aux deux instants : la
+        # patience et son critère décrivent une DÉCISION, pas un moment, et
+        # c'est par eux qu'on sait si le scellement a coûté 8 s de
+        # rassemblement ou 10 s de prolongations (§ 9.4 point 1).
+        egal("… et la patience du scellement, elle, reste mesurée : c'est une "
+             "décision, pas un instant", _l.get("patience"),
+             rea.PATIENCE_NORMALE)
+        # ET LA CASE DÉCOCHÉE NE CHANGE RIEN À D-1 : les deux comportements
+        # cohabitent dans la même séance, puisque la case est vive.
+        _tr.lignes.clear()
+        rea.brancher(_tr, horloge=Horloge(50.0))
+        k2 = ch.Chaine(config(silence_ms=2500, rassemblement_ms=3000,
+                              min_speech_ms=400, use_turn_detector=False),
+                       ecoute=fx.EcouteFactice([], defaut=0.0),
+                       lecteur=lc.LecteurMuet(journal=MUET), journal=MUET)
+        cas("case décochée : la chaîne n'est pas en mode anticipé",
+            k2.anticipe is False)
+        k2.rassembleur.accueillir(ch.Phrase(texte="bonsoir copilote",
+                                            locuteur="Gauthier",
+                                            role="interruptrice"))
+        k2.ecouteur._trames_depuis_parole = int(3.2 * mt.SR / mt.TRAME)
+        k2._battre()
+        rea.chrono().envoi()
+        rea.chrono().fini()
+        egal("… et elle date la fin de parole, exactement comme avant la case",
+             _tr.dernière.get("t_fin_parole"), 0)
+
         # -- D-2. Le lecteur : le premier son -------------------------------
         _tr.lignes.clear()
         _h = Horloge(0.0)

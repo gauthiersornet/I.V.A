@@ -2394,7 +2394,56 @@ class Chaine:
         rea.chrono().scellement(
             getattr(self.rassembleur, "derniere_patience", ""),
             getattr(self.rassembleur, "dernier_critere", ""))
-        rea.chrono().parole_finie(self._dernier_silence)
+        # ---- ET LA FIN DE PAROLE, MAIS SEULEMENT SI LA PHRASE PART D'ICI ---
+        #
+        # MESURÉ, séance du 2026-12-15 (§ 10.6 du briefing) : en mode anticipé
+        # la ligne `reactivite` mêlait DEUX tours. Sur le deuxième tour de la
+        # séance elle annonçait `t_fin_parole: 0`, `t_confirmation: 7584` et
+        # `t_envoi: 23303` — or un envoi anticipé part à une seconde de
+        # silence, jamais à vingt-trois. Les trois instants ne décrivaient pas
+        # la même phrase.
+        #
+        # LE MÉCANISME. En mode anticipé, la fenêtre n'envoie PLUS la phrase
+        # entière (`_phrase_entendue`, point 6 de la directive) : le modèle l'a
+        # déjà reçue morceau par morceau. Mais le rassembleur, lui, scelle
+        # toujours — c'est son rôle, et le journal de conversation en dépend.
+        # Ce scellement arrive donc alors qu'un tour VOLE DÉJÀ : le chronomètre
+        # écrit ses dates sur `_prochain`, et `_prochain` est, par
+        # construction, la ligne du tour SUIVANT. La fin de parole d'une phrase
+        # se retrouvait collée à l'envoi de la suivante.
+        #
+        # POURQUOI NE RIEN DATER PLUTÔT QUE DE DATER AILLEURS. Porter ces deux
+        # instants sur le tour qui vole aurait été la solution symétrique, et
+        # elle est fausse : la phrase a fini APRÈS que le tour est parti, donc
+        # `t_fin_parole` tomberait après `t_envoi`. L'origine de la ligne se
+        # cherche dans l'ordre du § 6 (`Chronometre._rendre`) : elle serait
+        # devenue la fin de parole, et `t_envoi` se lirait en négatif. Une
+        # ligne dont tous les intervalles changent de signe est pire
+        # qu'illisible, elle est crédible.
+        #
+        # CE QU'ON PERD, ET CE QUI RESTE. On perd la part de la capture —
+        # `t_confirmation`, c'est-à-dire ce que l'envoi anticipé est
+        # précisément en train de rendre caduc, puisqu'il n'attend plus la
+        # confirmation pour partir. Il reste ce qui a du sens dans ce mode :
+        # `t_envoi` devient l'origine (le champ `depuis` le dit, et c'est à ça
+        # qu'il sert), puis le modèle, la synthèse et le premier son. C'est
+        # l'option (a) des trois proposées au § 10.6, et celle qui a été
+        # retenue.
+        #
+        # LE COIN CONNU. `anticipe` ne lit que la case ; la fenêtre, elle,
+        # exige EN PLUS que le cerveau déclare `envoi_anticipe`. Case cochée
+        # sous un cerveau qui ne sait pas interrompre — `local` aujourd'hui —
+        # la phrase entière repart donc, et l'on perd ici deux dates qui
+        # étaient justes. C'est assumé : cette configuration-là est déjà
+        # dégradée (ses morceaux sont transcrits puis jetés) et la case y est
+        # grisée au panneau. Entre perdre deux dates dans un coin et en écrire
+        # deux fausses dans le cas courant, on choisit sans hésiter.
+        if self.anticipe:
+            self.journal.debug(
+                "⏱ mode anticipé — la fin de parole ne se date pas : la "
+                "phrase est déjà partie en morceaux (§ 10.6)")
+        else:
+            rea.chrono().parole_finie(self._dernier_silence)
         with self._verrou_suivi:
             self.suivi.ouvrir_tour()
         self._rouvrir_le_tour()
